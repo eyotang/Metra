@@ -3,8 +3,44 @@ use metra_lib::updater::UpdateStatus;
 use std::time::Duration;
 
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const UPDATE_RETRY: Duration = Duration::from_secs(5 * 60);
+const UPDATE_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(20 * 60),
+];
 const UP_TO_DATE_DURATION: Duration = Duration::from_secs(6);
+
+#[derive(Default)]
+pub(super) enum UpdateSchedule {
+    #[default]
+    Daily,
+    Retry(usize),
+    Exhausted,
+}
+
+impl UpdateSchedule {
+    fn after_check(&mut self, status: &UpdateStatus, manual: bool) -> Option<Duration> {
+        if status.error.is_none() {
+            *self = Self::Daily;
+            return Some(UPDATE_INTERVAL);
+        }
+
+        let next_retry = match *self {
+            Self::Daily => 0,
+            // A failed click leaves the existing retry or next daily check in place.
+            _ if manual => return None,
+            Self::Retry(index) => index + 1,
+            Self::Exhausted => 0,
+        };
+        if let Some(&delay) = UPDATE_RETRY_DELAYS.get(next_retry) {
+            *self = Self::Retry(next_retry);
+            Some(delay)
+        } else {
+            *self = Self::Exhausted;
+            Some(UPDATE_INTERVAL)
+        }
+    }
+}
 
 pub(super) enum UpdateFeedback {
     Error(String),
@@ -16,11 +52,18 @@ pub(super) enum UpdateFeedback {
 
 impl Dashboard {
     fn schedule_update(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        // Recheck unusually long server deadlines at most once per day without sending a request.
+        let delay = delay
+            .max(self.updater.rate_limit_wait().unwrap_or_default())
+            .min(UPDATE_INTERVAL);
         self.update_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 if this.update_task.is_some() {
-                    this.schedule_update(UPDATE_RETRY, cx);
+                    this.schedule_update(UPDATE_RETRY_DELAYS[0], cx);
+                } else if let Some(wait) = this.updater.rate_limit_wait() {
+                    // A manual check may have received a later reset time since this timer was armed.
+                    this.schedule_update(wait, cx);
                 } else {
                     this.check_update(None, cx);
                 }
@@ -50,14 +93,9 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         self.update_task = None;
-        self.schedule_update(
-            if status.error.is_some() {
-                UPDATE_RETRY
-            } else {
-                UPDATE_INTERVAL
-            },
-            cx,
-        );
+        if let Some(delay) = self.update_schedule.after_check(&status, panel.is_some()) {
+            self.schedule_update(delay, cx);
+        }
         self.update_feedback = match (panel, status.error, status.version) {
             (Some(_), Some(error), _) => Some(UpdateFeedback::Error(error)),
             (Some(panel), None, None) => Some(UpdateFeedback::UpToDate {
@@ -236,5 +274,53 @@ impl Dashboard {
             )
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, UpdateSchedule, UpdateStatus};
+
+    fn failed_check() -> UpdateStatus {
+        let mut status = UpdateStatus::default();
+        status.error = Some("check failed".into());
+        status
+    }
+
+    #[::core::prelude::v1::test]
+    fn three_retries_then_the_next_daily_cycle_gets_a_fresh_budget() {
+        let mut schedule = UpdateSchedule::default();
+        let failed = failed_check();
+        for minutes in [5, 10, 20, 24 * 60, 5] {
+            assert_eq!(
+                schedule.after_check(&failed, false),
+                Some(Duration::from_secs(minutes * 60))
+            );
+            assert_eq!(
+                schedule.after_check(&failed, true),
+                None,
+                "a failed click must preserve the pending timer"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn success_cancels_retries_and_manual_checks_can_start_a_new_cycle() {
+        let mut schedule = UpdateSchedule::default();
+        let failed = failed_check();
+        for manual in [false, true] {
+            assert_eq!(
+                schedule.after_check(&failed, true),
+                Some(Duration::from_secs(300))
+            );
+            assert_eq!(
+                schedule.after_check(&failed, false),
+                Some(Duration::from_secs(600))
+            );
+            assert_eq!(
+                schedule.after_check(&UpdateStatus::default(), manual),
+                Some(Duration::from_secs(24 * 60 * 60))
+            );
+        }
     }
 }

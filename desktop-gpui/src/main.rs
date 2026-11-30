@@ -24,7 +24,7 @@ mod runtime;
 mod typography;
 mod usage;
 
-use operations::UpdateFeedback;
+use operations::{UpdateFeedback, UpdateSchedule};
 use typography::UI_FONT_FAMILY;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +66,7 @@ struct Dashboard {
     updater: Arc<metra_lib::updater::Updater>,
     update_task: Option<Task<()>>,
     update_timer: Option<Task<()>>,
+    update_schedule: UpdateSchedule,
     update_feedback: Option<UpdateFeedback>,
     login_task: Option<Task<()>>,
     labels: Vec<(

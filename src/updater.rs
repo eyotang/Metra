@@ -1,13 +1,11 @@
 //! Release discovery and signed Windows installation, independent of the UI framework.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::{StatusCode, blocking::Response, header::HeaderMap};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const UPDATE_PUBLIC_KEY: &str = include_str!("../assets/update-public-key.txt");
@@ -29,6 +27,22 @@ pub struct UpdateStatus {
     #[serde(skip)]
     windows_installer: bool,
 }
+
+#[derive(Debug)]
+struct CheckError {
+    message: String,
+    retry_not_before: Option<Instant>,
+}
+
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry_not_before: None,
+        }
+    }
+}
+
 #[cfg(any(windows, test))]
 #[derive(Deserialize)]
 struct ReleaseAsset {
@@ -48,7 +62,8 @@ struct Release {
 #[derive(Default)]
 pub struct Updater {
     status: Mutex<UpdateStatus>,
-    checking: AtomicBool,
+    // Held during the request so concurrent checks share one attempt and its cooldown.
+    retry_not_before: Mutex<Option<Instant>>,
 }
 
 fn version(value: &str) -> Option<[u64; 3]> {
@@ -127,11 +142,7 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .build()
         .map_err(|error| error.to_string())
 }
-fn download(request: reqwest::blocking::RequestBuilder, limit: u64) -> Result<Vec<u8>, String> {
-    let response = request
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|error| error.to_string())?;
+fn read_body(response: Response, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     response
         .take(limit + 1)
@@ -143,11 +154,56 @@ fn download(request: reqwest::blocking::RequestBuilder, limit: u64) -> Result<Ve
     Ok(bytes)
 }
 
-fn fetch_latest_release(current: &str) -> Result<UpdateStatus, String> {
-    let request = client()?
+#[cfg(windows)]
+fn download(request: reqwest::blocking::RequestBuilder, limit: u64) -> Result<Vec<u8>, String> {
+    let response = request
+        .send()
+        .and_then(Response::error_for_status)
+        .map_err(|e| e.to_string())?;
+    read_body(response, limit)
+}
+
+fn github_rate_limit_wait(
+    status: StatusCode,
+    headers: &HeaderMap,
+    now: SystemTime,
+) -> Option<Duration> {
+    if !matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+    ) {
+        return None;
+    }
+    let seconds = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    let retry_after = seconds("retry-after").map(Duration::from_secs);
+    let reset_wait = if seconds("x-ratelimit-remaining") == Some(0) {
+        seconds("x-ratelimit-reset").and_then(|stamp| {
+            UNIX_EPOCH
+                .checked_add(Duration::from_secs(stamp))?
+                .duration_since(now)
+                .ok()
+        })
+    } else {
+        None
+    };
+    retry_after.max(reset_wait)
+}
+
+fn fetch_latest_release(current: &str) -> Result<UpdateStatus, CheckError> {
+    let response = client()?
         .get(LATEST_RELEASE_URL)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-    parse_release(&download(request, MAX_RELEASE_BYTES)?, current)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = response.error_for_status_ref() {
+        let wait = github_rate_limit_wait(response.status(), response.headers(), SystemTime::now());
+        return Err(CheckError {
+            message: error.to_string(),
+            retry_not_before: wait.and_then(|delay| Instant::now().checked_add(delay)),
+        });
+    }
+    let bytes = read_body(response, MAX_RELEASE_BYTES)?;
+    parse_release(&bytes, current).map_err(CheckError::from)
 }
 
 impl Updater {
@@ -157,11 +213,24 @@ impl Updater {
     pub fn status(&self) -> UpdateStatus {
         self.status.lock().expect("update status").clone()
     }
+    pub fn rate_limit_wait(&self) -> Option<Duration> {
+        let deadline = *self.retry_not_before.try_lock().ok()?;
+        deadline?
+            .checked_duration_since(Instant::now())
+            .filter(|wait| !wait.is_zero())
+    }
     pub fn check(&self) {
-        if self.checking.swap(true, Ordering::AcqRel) {
+        self.check_with(|| fetch_latest_release(env!("CARGO_PKG_VERSION")));
+    }
+    fn check_with(&self, fetch: impl FnOnce() -> Result<UpdateStatus, CheckError>) {
+        let Ok(mut retry_not_before) = self.retry_not_before.try_lock() else {
+            return;
+        };
+        if retry_not_before.is_some_and(|deadline| deadline > Instant::now()) {
             return;
         }
-        match fetch_latest_release(env!("CARGO_PKG_VERSION")) {
+        *retry_not_before = None;
+        match fetch() {
             Ok(mut release) => {
                 crate::diagnostics::info(
                     if release.version.is_some() {
@@ -180,11 +249,11 @@ impl Updater {
                 *status = release;
             }
             Err(error) => {
-                crate::diagnostics::warn("updater.check_failed", &error);
-                self.status.lock().expect("update status").error = Some(error);
+                crate::diagnostics::warn("updater.check_failed", &error.message);
+                *retry_not_before = error.retry_not_before;
+                self.status.lock().expect("update status").error = Some(error.message);
             }
         }
-        self.checking.store(false, Ordering::Release);
     }
     pub fn supports_install(&self) -> bool {
         #[cfg(windows)]
@@ -291,6 +360,54 @@ mod tests {
             "tag_name": tag, "draft": false, "prerelease": false,
             "body": "Changes", "assets": []
         })
+    }
+
+    #[test]
+    fn rate_limit_headers_set_a_minimum_wait() {
+        let now = UNIX_EPOCH + Duration::from_secs(1000);
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "600".parse().unwrap());
+        let wait = |status, headers: &HeaderMap| github_rate_limit_wait(status, headers, now);
+        assert_eq!(
+            wait(StatusCode::TOO_MANY_REQUESTS, &headers),
+            Some(Duration::from_secs(600))
+        );
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1900".parse().unwrap());
+        assert_eq!(
+            wait(StatusCode::FORBIDDEN, &headers),
+            Some(Duration::from_secs(900))
+        );
+        assert_eq!(wait(StatusCode::NOT_FOUND, &headers), None);
+        headers.remove("retry-after");
+        assert_eq!(
+            wait(StatusCode::FORBIDDEN, &headers),
+            Some(Duration::from_secs(900))
+        );
+        headers.insert("x-ratelimit-remaining", "12".parse().unwrap());
+        assert_eq!(wait(StatusCode::FORBIDDEN, &headers), None);
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "900".parse().unwrap());
+        headers.insert("retry-after", "invalid".parse().unwrap());
+        assert_eq!(wait(StatusCode::TOO_MANY_REQUESTS, &headers), None);
+    }
+
+    #[test]
+    fn a_check_during_githubs_wait_reuses_the_error_without_a_request() {
+        let updater = Updater::default();
+        updater.check_with(|| {
+            Err(CheckError {
+                message: "rate limited".into(),
+                retry_not_before: Some(Instant::now() + Duration::from_secs(3600)),
+            })
+        });
+        updater.check_with(|| panic!("request sent before GitHub's reset"));
+        assert_eq!(updater.status().error.as_deref(), Some("rate limited"));
+
+        *updater.retry_not_before.lock().unwrap() = Some(Instant::now());
+        updater.check_with(|| Ok(UpdateStatus::default()));
+        assert!(updater.status().error.is_none());
+        assert!(updater.rate_limit_wait().is_none());
     }
 
     #[test]

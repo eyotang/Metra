@@ -42,7 +42,9 @@ Metra starten, bei den verwendeten Tools anmelden und auf die Blase klicken. Fü
 
 Sprache, Aktualisierungsintervall und Autostart in den Einstellungen ändern. Das Schließen eines Panels lässt Metra weiterlaufen; über Einstellungen oder Tray-Menü beenden.
 
-Metra sucht beim Start und anschließend täglich nach Updates, solange es läuft. Ein Punkt auf der schwebenden Blase und ein Eintrag im Tray-Menü weisen auf eine neue Version hin. Im Nutzungsfenster kannst du auch **Nach Updates suchen** auswählen. Wenn Metra aktuell ist, erscheint am unteren Rand des Fensters sechs Sekunden lang ein Hinweis. Die installierte Version für Windows x64 kann signierte Updates direkt in Metra einspielen. Die portable Windows-Version sowie macOS und Linux öffnen die GitHub-Release-Seite zur manuellen Installation.
+Metra sucht beim Start und anschließend täglich nach Updates, solange es läuft. Schlägt die Prüfung fehl, versucht es Metra nach 5, 10 und 20 Minuten erneut. Gibt GitHub eine längere Wartezeit vor, hält Metra sie ein. Scheitern alle drei Versuche, folgt die nächste automatische Prüfung nach 24 Stunden.
+
+Ein Punkt auf der schwebenden Blase und ein Eintrag im Tray-Menü weisen auf eine neue Version hin. Im Nutzungsfenster kannst du auch **Nach Updates suchen** auswählen. Wenn Metra aktuell ist, erscheint am unteren Rand des Fensters sechs Sekunden lang ein Hinweis. Die installierte Version für Windows x64 kann signierte Updates direkt in Metra einspielen. Die portable Windows-Version sowie macOS und Linux öffnen die GitHub-Release-Seite zur manuellen Installation.
 
 [Linux-Einrichtung](docs/linux.md) · [Omarchy-Widget](integrations/omarchy/README.md)
 

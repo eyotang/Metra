@@ -85,6 +85,8 @@ Keychain can recognize the application when a certificate is renewed.
 
 Metra checks the GitHub Releases API for a newer stable version and shows its release notes. The Windows x64 installer and its `.sig` are downloaded from that tagged release when the user requests an update. Metra verifies the installer with the embedded Minisign public key, then launches the NSIS installer with `/S /NS` for a silent installation without creating new shortcuts. Windows portable, macOS and Linux open the release page for manual installation.
 
+The native app retries failed checks after 5, 10 and 20 minutes, then waits 24 hours. A successful check restores the daily schedule. Manual failures during a retry sequence or the 24-hour wait after exhaustion leave the pending timer in place. For GitHub 403 or 429 responses, manual and automatic checks respect `Retry-After` and, when `X-RateLimit-Remaining` is zero, `X-RateLimit-Reset`.
+
 The standalone `tools/release-sign` reads `METRA_SIGNING_PRIVATE_KEY` and the optional `METRA_SIGNING_PRIVATE_KEY_PASSWORD`. Release CI maps its existing stored Minisign credential to those inputs so installed versions can keep trusting the same key. The release job still publishes `latest.json` for already-installed v0.6.0 and older clients.
 
 Controls use GPUI Kit, with embedded fonts and locale data. Provider refreshes,

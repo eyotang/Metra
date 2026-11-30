@@ -353,6 +353,7 @@ pub(super) fn start(
             updater: Arc::new(metra_lib::updater::Updater::default()),
             update_task: None,
             update_timer: None,
+            update_schedule: UpdateSchedule::default(),
             update_feedback: None,
             login_task: None,
             labels: Vec::new(),
