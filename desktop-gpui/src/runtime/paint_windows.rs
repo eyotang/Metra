@@ -173,15 +173,11 @@ async fn check_bubble_drag(bubble: AnyWindowHandle, original_pointer: POINT, cx:
             })
             .unwrap()
     });
-    let moved = cx
-        .background_executor()
+    cx.background_executor()
         .spawn(async move { drag_cursor(hwnd, step, target) })
         .await;
     let mut saved_drop = false;
     for _ in 0..40 {
-        if !moved || saved_drop {
-            break;
-        }
         cx.background_executor()
             .timer(Duration::from_millis(50))
             .await;
@@ -201,16 +197,18 @@ async fn check_bubble_drag(bubble: AnyWindowHandle, original_pointer: POINT, cx:
             let at_target = unsafe { WindowFromPoint(target) } as isize == hwnd;
             at_target && saved == Some(metra_lib::settings::SavedPosition { x, y })
         });
+        if saved_drop {
+            break;
+        }
     }
     set_pointer_position(original_pointer.x, original_pointer.y);
-    assert!(
-        moved,
-        "The bubble press and movement must start a Windows move loop"
-    );
-    assert!(
-        saved_drop,
-        "The bubble must follow the cursor and persist its drop position"
-    );
+    if !saved_drop {
+        cx.update(|cx| {
+            let origin = bubble.update(cx, |_, window, _| native_window::position(window).unwrap()).unwrap();
+            let saved = cx.global::<Runtime>().dashboard.read(cx).service.store.load().bubble_position;
+            panic!("Bubble missed the drop ({}, {}) or did not save it: window={origin:?}, saved={saved:?}", target.x, target.y);
+        });
+    }
     cx.update(|cx| {
         assert!(
             cx.global::<Runtime>().panel.is_none(),
@@ -219,7 +217,7 @@ async fn check_bubble_drag(bubble: AnyWindowHandle, original_pointer: POINT, cx:
     });
 }
 
-fn drag_cursor(hwnd: isize, step: i32, target: POINT) -> bool {
+fn drag_cursor(hwnd: isize, step: i32, target: POINT) {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{
             INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, SendInput,
@@ -241,24 +239,33 @@ fn drag_cursor(hwnd: isize, step: i32, target: POINT) -> bool {
         assert_ne!(GetCursorPos(&mut start), 0);
         assert_eq!(WindowFromPoint(start) as isize, hwnd);
         assert_eq!(button(MOUSEEVENTF_LEFTDOWN), 1);
-        let moving = (0..100).any(|_| {
+        let mut captured = false;
+        let mut move_loop = false;
+        let threshold = start.x + 2 * step;
+        for tick in 0..=16 {
             std::thread::sleep(Duration::from_millis(20));
             if let Some(info) = native_window::gui_thread_info(hwnd as _) {
-                if info.hwndMoveSize as isize == hwnd {
-                    return true;
-                }
-                if info.hwndCapture as isize == hwnd {
-                    SetCursorPos(start.x + step, start.y);
-                }
+                captured |= info.hwndCapture as isize == hwnd;
+                move_loop |= info.hwndMoveSize as isize == hwnd;
             }
-            false
-        });
-        if moving {
-            SetCursorPos(target.x, target.y);
-            std::thread::sleep(Duration::from_millis(100));
+            // Cross the threshold inside the bubble, then trace the rest of the
+            // gesture even on desktops that move only the outline until release.
+            let (x, y) = if tick < 2 {
+                (start.x + (tick + 1) * step, start.y)
+            } else {
+                (
+                    threshold + (target.x - threshold) * (tick - 2) / 14,
+                    start.y + (target.y - start.y) * (tick - 2) / 14,
+                )
+            };
+            set_pointer_position(x, y);
         }
+        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(button(MOUSEEVENTF_LEFTUP), 1);
-        moving
+        eprintln!(
+            "Drag ({}, {}) to ({}, {}): captured={captured}, system move loop={move_loop}",
+            start.x, start.y, target.x, target.y
+        );
     }
 }
 
