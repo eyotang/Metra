@@ -109,11 +109,14 @@ pub(super) fn start(cx: &mut App) {
             }
             let center = ((green_surface.1/2*green_surface.0+green_surface.0/2)*4) as usize;
             assert!(green_surface.2[center..center+3].iter().zip(&purple_surface.2[center..center+3]).all(|(a,b)| a.abs_diff(*b)<=1), "{name}: center is translucent");
+            if let Some(original_pointer) = original_pointer {
+                check_bubble_drag(surface, original_pointer, cx).await;
+            }
             cx.update(|cx| view.update(cx, |view,cx| { view.0=0x28a058; cx.notify(); }));
         }
         cx.update(|cx| {
             backdrop.update(cx, |_,window,_| window.remove_window()).unwrap();
-            std::fs::write(Path::new(&config).join("native-smoke.result"), "PASS: composited bubble/capsule/panel have transparent corners, opaque content, no frame below the bubble, and unobstructed hover content").unwrap();
+            std::fs::write(Path::new(&config).join("native-smoke.result"), "PASS: native bubble drag and saved drop position, composited bubble/capsule/panel have transparent corners, opaque content, no frame below the bubble, and unobstructed hover content").unwrap();
             cx.quit();
         });
     }).detach();
@@ -147,6 +150,116 @@ fn move_mouse_in_bubble(surface: AnyWindowHandle, cx: &mut App) {
             );
         })
         .unwrap();
+}
+
+async fn check_bubble_drag(bubble: AnyWindowHandle, original_pointer: POINT, cx: &AsyncApp) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+    let (hwnd, step, target) = cx.update(|cx| {
+        move_mouse_in_bubble(bubble, cx);
+        bubble
+            .update(cx, |_, window, cx| {
+                let areas = native_window::monitor_areas(window, cx).unwrap();
+                // The fixture starts on the primary. Also exercise a real move on single-display CI.
+                let (area, _) = areas.get(1).unwrap_or(&areas[0]);
+                let target = POINT {
+                    x: (area.x + area.width / 2.) as i32,
+                    y: (area.y + area.height / 2.) as i32,
+                };
+                (
+                    native_window::hwnd(window).unwrap() as isize,
+                    (8. * window.scale_factor()).ceil() as i32,
+                    target,
+                )
+            })
+            .unwrap()
+    });
+    let moved = cx
+        .background_executor()
+        .spawn(async move { drag_cursor(hwnd, step, target) })
+        .await;
+    let mut saved_drop = false;
+    for _ in 0..40 {
+        if !moved || saved_drop {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+        saved_drop = cx.update(|cx| {
+            let (x, y) = bubble
+                .update(cx, |_, window, _| native_window::position(window).unwrap())
+                .unwrap();
+            let saved = cx
+                .global::<Runtime>()
+                .dashboard
+                .read(cx)
+                .service
+                .store
+                .load()
+                .bubble_position;
+            // SAFETY: hit-test the drop point in physical screen coordinates.
+            let at_target = unsafe { WindowFromPoint(target) } as isize == hwnd;
+            at_target && saved == Some(metra_lib::settings::SavedPosition { x, y })
+        });
+    }
+    set_pointer_position(original_pointer.x, original_pointer.y);
+    assert!(
+        moved,
+        "The bubble press and movement must start a Windows move loop"
+    );
+    assert!(
+        saved_drop,
+        "The bubble must follow the cursor and persist its drop position"
+    );
+    cx.update(|cx| {
+        assert!(
+            cx.global::<Runtime>().panel.is_none(),
+            "Dragging must not open details"
+        )
+    });
+}
+
+fn drag_cursor(hwnd: isize, step: i32, target: POINT) -> bool {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, SendInput,
+        },
+        WindowsAndMessaging::WindowFromPoint,
+    };
+    let button = |flags| {
+        let mut input = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
+        input.Anonymous.mi.dwFlags = flags;
+        // SAFETY: input is one initialized mouse event.
+        unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) }
+    };
+    let mut start = POINT::default();
+    // SAFETY: Win32 receives writable output structures or screen coordinates by value.
+    unsafe {
+        assert_ne!(GetCursorPos(&mut start), 0);
+        assert_eq!(WindowFromPoint(start) as isize, hwnd);
+        assert_eq!(button(MOUSEEVENTF_LEFTDOWN), 1);
+        let moving = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            if let Some(info) = native_window::gui_thread_info(hwnd as _) {
+                if info.hwndMoveSize as isize == hwnd {
+                    return true;
+                }
+                if info.hwndCapture as isize == hwnd {
+                    SetCursorPos(start.x + step, start.y);
+                }
+            }
+            false
+        });
+        if moving {
+            SetCursorPos(target.x, target.y);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(button(MOUSEEVENTF_LEFTUP), 1);
+        moving
+    }
 }
 
 fn assert_same_bubble_content(rest: &(u32, u32, Vec<u8>), hovered: &(u32, u32, Vec<u8>)) {

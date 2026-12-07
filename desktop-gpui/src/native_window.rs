@@ -2,9 +2,109 @@ use gpui_kit::{App, Window};
 use metra_lib::geometry::WorkArea;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(windows)]
+pub(super) fn hwnd(window: &Window) -> Result<windows_sys::Win32::Foundation::HWND, String> {
+    match HasWindowHandle::window_handle(window)
+        .map_err(|e| e.to_string())?
+        .as_raw()
+    {
+        RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get() as _),
+        _ => Err("Expected a Windows overlay".into()),
+    }
+}
+
+pub(super) fn start_move(window: &Window) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{
+            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture},
+            WindowsAndMessaging::{GetMessagePos, HTCAPTION, PostMessageW, SC_MOVE, WM_SYSCOMMAND},
+        };
+        let hwnd = hwnd(window)?;
+        // GPUI captures the mouse on button down. Hand it to the system move
+        // loop after the current GPUI input callback has returned.
+        // SAFETY: the HWND belongs to this window and the message carries only values.
+        unsafe {
+            if GetCapture() == hwnd && ReleaseCapture() == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            if PostMessageW(
+                hwnd,
+                WM_SYSCOMMAND,
+                (SC_MOVE | HTCAPTION) as usize,
+                GetMessagePos() as isize,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    window.start_window_move();
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn gui_thread_info(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::GUITHREADINFO> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
+    };
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Win32 validates the HWND and writes to a sized, live output structure.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        (thread != 0 && GetGUIThreadInfo(thread, &mut info) != 0).then_some(info)
+    }
+}
+
+#[cfg(windows)]
+fn windows_monitor_area(
+    monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR,
+) -> Option<(WorkArea, f64, bool)> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::MONITORINFOF_PRIMARY,
+        },
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut xdpi, mut ydpi) = (0, 0);
+    // SAFETY: Windows supplied the monitor handle and all outputs are writable.
+    let scale = unsafe {
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut xdpi, &mut ydpi) == 0 && xdpi > 0 {
+            f64::from(xdpi) / 96.
+        } else {
+            1.
+        }
+    };
+    let r = info.rcWork;
+    Some((
+        WorkArea {
+            x: r.left as f64,
+            y: r.top as f64,
+            width: (r.right - r.left) as f64,
+            height: (r.bottom - r.top) as f64,
+        },
+        scale,
+        info.dwFlags & MONITORINFOF_PRIMARY != 0,
+    ))
+}
+
 /// Enumerate physical work areas instead of GPUI's X11 screen (which can span
 /// several monitors). Keep the per-monitor scale for legacy logical positions.
-fn monitor_areas(window: &Window, cx: &App) -> Result<Vec<(WorkArea, f64)>, String> {
+pub(super) fn monitor_areas(window: &Window, cx: &App) -> Result<Vec<(WorkArea, f64)>, String> {
     #[cfg(target_os = "linux")]
     {
         use x11rb::{
@@ -103,8 +203,7 @@ fn monitor_areas(window: &Window, cx: &App) -> Result<Vec<(WorkArea, f64)>, Stri
     {
         use windows_sys::Win32::{
             Foundation::{LPARAM, RECT},
-            Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
-            UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         };
         use windows_sys::core::BOOL;
         unsafe extern "system" fn visit(
@@ -113,35 +212,16 @@ fn monitor_areas(window: &Window, cx: &App) -> Result<Vec<(WorkArea, f64)>, Stri
             _: *mut RECT,
             context: LPARAM,
         ) -> BOOL {
-            // SAFETY: EnumDisplayMonitors synchronously passes our live vector;
-            // each Win32 output structure has the required size and lifetime.
-            unsafe {
-                let areas = &mut *(context as *mut Vec<(WorkArea, f64)>);
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(monitor, &mut info) != 0 {
-                    let (mut xdpi, mut ydpi) = (96, 96);
-                    let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut xdpi, &mut ydpi);
-                    let r = info.rcWork;
-                    let entry = (
-                        WorkArea {
-                            x: r.left as f64,
-                            y: r.top as f64,
-                            width: (r.right - r.left) as f64,
-                            height: (r.bottom - r.top) as f64,
-                        },
-                        xdpi as f64 / 96.,
-                    );
-                    if info.dwFlags & 1 != 0 {
-                        areas.insert(0, entry);
-                    } else {
-                        areas.push(entry);
-                    }
+            if let Some((work, scale, primary)) = windows_monitor_area(monitor) {
+                // SAFETY: EnumDisplayMonitors synchronously passes our live vector.
+                let areas = unsafe { &mut *(context as *mut Vec<(WorkArea, f64)>) };
+                if primary {
+                    areas.insert(0, (work, scale));
+                } else {
+                    areas.push((work, scale));
                 }
-                1
             }
+            1
         }
         let mut areas: Vec<(WorkArea, f64)> = Vec::new();
         // SAFETY: callback and output vector live for this synchronous call.
@@ -178,6 +258,16 @@ fn monitor_areas(window: &Window, cx: &App) -> Result<Vec<(WorkArea, f64)>, Stri
 }
 
 pub(super) fn work_area(window: &Window, cx: &App) -> Result<(WorkArea, f64), String> {
+    #[cfg(windows)]
+    if let Ok(hwnd) = hwnd(window) {
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        // SAFETY: GPUI owns the live HWND. At a seam, choose the monitor
+        // containing the largest part of the window.
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if let Some((area, scale, _)) = windows_monitor_area(monitor) {
+            return Ok((area, scale));
+        }
+    }
     let areas = monitor_areas(window, cx)?;
     position(window)
         .ok()
@@ -363,17 +453,12 @@ pub(super) fn configure_overlay(window: &Window) -> Result<(), String> {
         use windows_sys::Win32::Graphics::Dwm::{
             DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
         };
-        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
-            .map_err(|e| e.to_string())?
-            .as_raw()
-        else {
-            return Err("Expected a Windows overlay".into());
-        };
+        let hwnd = hwnd(window)?;
         let policy = DWMNCRP_DISABLED;
         // SAFETY: GPUI owns this live HWND; the policy pointer and size agree.
         let result = unsafe {
             DwmSetWindowAttribute(
-                handle.hwnd.get() as _,
+                hwnd,
                 DWMWA_NCRENDERING_POLICY as u32,
                 (&policy as *const i32).cast(),
                 std::mem::size_of_val(&policy) as u32,

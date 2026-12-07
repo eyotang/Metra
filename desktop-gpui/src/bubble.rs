@@ -151,14 +151,25 @@ impl Bubble {
         }
     }
     fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        let hwnd = native_window::hwnd(window).ok();
         self.pending = Some(cx.spawn_in(window, async move |this, cx| {
             for _ in 0..6000 {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                if !platform::primary_button_pressed().unwrap_or(false) {
-                    break;
+                if platform::primary_button_pressed().unwrap_or(false) {
+                    continue;
                 }
+                // With outline-only dragging Windows commits the position as the move loop exits.
+                #[cfg(windows)]
+                if hwnd.is_some_and(|hwnd| {
+                    native_window::gui_thread_info(hwnd)
+                        .is_some_and(|info| info.hwndMoveSize == hwnd)
+                }) {
+                    continue;
+                }
+                break;
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.complete_drag(window, cx);
@@ -285,7 +296,12 @@ impl Render for Bubble {
                         if dx.hypot(dy) >= 4. {
                             let _ = this.dock(false, false, window, cx);
                             this.dragging = true;
-                            window.start_window_move();
+                            if let Err(error) = native_window::start_move(window) {
+                                this.dragging = false;
+                                this.pointer = None;
+                                eprintln!("Unable to start bubble drag: {error}");
+                                return;
+                            }
                             this.finish_drag(window, cx);
                         }
                     }

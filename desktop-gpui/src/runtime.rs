@@ -166,7 +166,7 @@ pub(super) fn position_panel(page: Page, window: &mut Window, cx: &mut App) {
         let width = if page == Page::Settings { 340. } else { 360. };
         let height: f64 = if page == Page::Consent { 300. } else { 560. };
         let height = height.min(work.height / scale - 16.).max(160.);
-        window.resize(size(px(width as f32), px(height as f32)));
+        let panel_size = size(px(width as f32), px(height as f32));
         let (mut x, mut y) = (
             work.x + work.width - (width + 12.) * scale,
             work.y + 12. * scale,
@@ -182,7 +182,13 @@ pub(super) fn position_panel(page: Page, window: &mut Window, cx: &mut App) {
             y = position.y + 24. * scale;
         }
         let (x, y) = work.clamp(x, y, width * scale, height * scale);
-        native_window::move_to(window, x, y)
+        #[cfg(not(windows))]
+        window.resize(panel_size);
+        native_window::move_to(window, x, y)?;
+        // GPUI's Windows backend converts the requested size using the HWND's current DPI.
+        #[cfg(windows)]
+        window.resize(panel_size);
+        Ok::<_, String>(())
     })();
     if let Err(error) = result {
         eprintln!("Unable to position panel: {error}");
