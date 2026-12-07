@@ -12,6 +12,8 @@ Cursor、Codex、Claude Code の上限・トークン・費用をデスクトッ
 - **3つのツールを1か所で。** 利用可能な上限、リセット時刻、使用状況を確認。
 - **自分好みに。** 表示順、ラベル、色、更新間隔を調整。7言語と自動検出に対応。
 
+デスクトップ UI は GPUI と GPUI Kit を使用し、WebView ランタイムは不要です。
+
 | 使用量の詳細 | 表示設定 |
 | :---: | :---: |
 | <img src="docs/assets/readme/usage-demo.png" alt="使用量の詳細" width="320"> | <img src="docs/assets/readme/settings-demo.png" alt="表示設定" width="320"> |
@@ -25,7 +27,7 @@ Cursor、Codex、Claude Code の上限・トークン・費用をデスクトッ
 | OS | ファイル | インストール |
 | --- | --- | --- |
 | macOS | `*-macos-universal.dmg` | DMG を開き、Metra を Applications にドラッグ。 |
-| Windows x64 | `*-windows-x64-setup.exe` | インストーラーを実行。ポータブル EXE は WebView2 が必要です。 |
+| Windows x64 | `*-windows-x64-setup.exe` | インストーラーを実行するか、ポータブル EXE を使用してください。 |
 | Linux x64 | `*-linux-x64.deb` | `sudo apt install ./Metra-*-linux-x64.deb` でインストール。 |
 
 macOS：Applications に移動後、初回起動前に以下を実行し、隔離属性を削除します。
@@ -34,9 +36,15 @@ macOS：Applications に移動後、初回起動前に以下を実行し、隔�
 sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 ```
 
-Metra を起動し、利用するツールにログインして、バブルをクリックすると使用量を確認できます。Cursor の正確な使用量には、設定で **Cursor 互換モード** を有効にし、ローカル認証情報の読み取りに同意してください。ドラッグで移動し、自動吸着を有効にすると画面端に収納できます。
+アドホック署名版から Developer ID 署名版に更新すると、キーチェーンが再びアクセス許可を求める場合があります。Metra に対して「常に許可」を選ぶと、同じ開発チームが署名した以降のバージョンでも、その項目への許可を引き継げます。
+
+Metra を起動し、利用するツールにログインして、バブルをクリックすると使用量を確認できます。Cursor の正確な使用量には、設定で **Cursor 互換モード** を有効にし、ローカル認証情報の読み取りに同意してください。バブルはドラッグで移動でき、Windows では別のモニターにも移せます。自動吸着を有効にすると、ドロップしたモニターの端に収納されます。
 
 設定で言語、更新間隔、自動起動を変更できます。パネルを閉じても動作は継続します。終了は設定またはトレイメニューから。
+
+Metra は起動時と実行中に 1 日 1 回、更新を確認します。確認に失敗すると、5 分、10 分、20 分と間隔を延ばして再試行します。GitHub がそれより長い待機時間を指定した場合は、その時間に従います。3 回とも失敗した場合、次の自動確認は 24 時間後です。
+
+新しいバージョンがあると、フローティングバブルに点が表示され、トレイメニューに項目が追加されます。使用量パネルの **更新を確認** から手動で確認することもできます。すでに最新版の場合は、パネル下部にメッセージが 6 秒間表示されます。Windows x64 のインストール版では、署名を検証した更新を Metra 内から適用できます。Windows のポータブル版、macOS、Linux では GitHub のリリースページを開き、手動でインストールします。
 
 [Linux 設定](docs/linux.md) · [Omarchy ウィジェット](integrations/omarchy/README.md)
 
@@ -47,8 +55,8 @@ Metra を起動し、利用するツールにログインして、バブルを�
 | OS | 開発ツール |
 | --- | --- |
 | macOS | Xcode コマンドラインツール |
-| Windows | Visual Studio C++ ビルドツール、Windows SDK、WebView2 |
-| Linux | WebKitGTK 4.1、GTK 3、AppIndicator。フローティング表示は X11/XWayland が必要 |
+| Windows | Visual Studio C++ ビルドツール、Windows SDK |
+| Linux | Clang, CMake, pkg-config, Fontconfig, XKB, Wayland, Vulkan; X11/XWayland |
 
 ```sh
 npm ci
@@ -59,12 +67,11 @@ PR の提出前に確認：
 
 ```sh
 npm run check
-cargo test --locked --all-targets
-npx playwright install chromium webkit
+npm test
 npm run test:ui
 ```
 
-UI は `frontend/`、収集処理は `src/providers/`、更新処理は `src/service.rs` から。`METRA_CONFIG_DIR` でテスト設定を分離できます。
+UI は `desktop-gpui/src/`、収集処理は `src/providers/`、更新処理は `src/service.rs` から。`METRA_CONFIG_DIR` でテスト設定を分離できます。
 
 PR は1つの課題に絞り、理由・変更内容・検証方法を記載してください。UI 変更にはスクリーンショットを添付し、関連する翻訳と README は7言語を同期してください。
 

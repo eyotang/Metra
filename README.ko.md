@@ -12,6 +12,8 @@ Cursor, Codex, Claude Code의 한도, 토큰, 비용을 데스크톱 한쪽에�
 - **세 도구를 한곳에서.** 제공되는 한도, 초기화 시간, 사용량을 빠르게 확인하세요.
 - **취향에 맞게.** 서비스 순서, 레이블, 색상, 갱신 주기를 설정하세요. 7개 언어와 자동 감지를 지원합니다.
 
+데스크톱 UI는 GPUI와 GPUI Kit를 사용하며 WebView 런타임이 필요하지 않습니다.
+
 | 사용량 상세 | 표시 설정 |
 | :---: | :---: |
 | <img src="docs/assets/readme/usage-demo.png" alt="사용량 상세" width="320"> | <img src="docs/assets/readme/settings-demo.png" alt="표시 설정" width="320"> |
@@ -25,7 +27,7 @@ Cursor, Codex, Claude Code의 한도, 토큰, 비용을 데스크톱 한쪽에�
 | 시스템 | 파일 | 설치 방법 |
 | --- | --- | --- |
 | macOS | `*-macos-universal.dmg` | DMG를 열고 Metra를 Applications로 드래그하세요. |
-| Windows x64 | `*-windows-x64-setup.exe` | 설치 프로그램을 실행하세요. 포터블 EXE는 WebView2가 필요합니다. |
+| Windows x64 | `*-windows-x64-setup.exe` | 설치 프로그램을 실행하거나 포터블 EXE를 사용하세요. |
 | Linux x64 | `*-linux-x64.deb` | `sudo apt install ./Metra-*-linux-x64.deb`로 설치하세요. |
 
 macOS: Applications로 옮긴 뒤 처음 실행하기 전에 다음 명령으로 격리 속성을 제거하세요.
@@ -34,9 +36,15 @@ macOS: Applications로 옮긴 뒤 처음 실행하기 전에 다음 명령으로
 sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 ```
 
-Metra를 실행하고 사용하는 도구에 로그인한 다음 버블을 클릭하면 사용량이 표시됩니다. 정확한 Cursor 사용량이 필요하면 설정에서 **Cursor 호환 모드**를 켜고 로컬 인증 정보 읽기에 동의하세요. 드래그로 이동하고 자동 고정을 켜면 화면 가장자리에 접어 둘 수 있습니다.
+임시 서명 버전에서 Developer ID로 서명한 버전으로 업데이트하면 키체인이 접근 권한을 다시 요청할 수 있습니다. Metra에 대해 **항상 허용**을 선택하면 같은 개발 팀이 서명한 후속 버전에서도 해당 항목의 권한이 유지됩니다.
+
+Metra를 실행하고 사용하는 도구에 로그인한 다음 버블을 클릭하면 사용량이 표시됩니다. 정확한 Cursor 사용량이 필요하면 설정에서 **Cursor 호환 모드**를 켜고 로컬 인증 정보 읽기에 동의하세요. 버블을 드래그해 위치를 바꿀 수 있으며, Windows에서는 다른 모니터로도 옮길 수 있습니다. 자동 고정을 켜면 버블을 놓은 모니터의 가장자리에 고정됩니다.
 
 설정에서 언어, 갱신 주기, 자동 시작을 변경하세요. 패널을 닫아도 백그라운드에서 실행됩니다. 종료는 설정이나 트레이 메뉴를 사용하세요.
+
+Metra는 시작할 때와 실행 중 하루에 한 번 업데이트를 확인합니다. 확인에 실패하면 5분, 10분, 20분 간격으로 재시도합니다. GitHub에서 더 긴 대기 시간을 지정하면 그 시간을 따릅니다. 세 번 모두 실패하면 24시간 후에 다시 자동으로 확인합니다.
+
+새 버전이 있으면 플로팅 버블에 점이 표시되고 트레이 메뉴에 항목이 추가됩니다. 사용량 패널의 **업데이트 확인**으로 직접 확인할 수도 있습니다. 최신 버전이면 패널 하단에 6초 동안 안내 메시지가 표시됩니다. Windows x64 설치 버전은 Metra에서 서명을 검증한 업데이트를 설치할 수 있습니다. Windows 휴대용 버전, macOS, Linux에서는 GitHub 릴리스 페이지를 열어 수동으로 설치합니다.
 
 [Linux 설정](docs/linux.md) · [Omarchy 위젯](integrations/omarchy/README.md)
 
@@ -47,8 +55,8 @@ Metra를 실행하고 사용하는 도구에 로그인한 다음 버블을 클�
 | 시스템 | 개발 도구 |
 | --- | --- |
 | macOS | Xcode 명령줄 도구 |
-| Windows | Visual Studio C++ 빌드 도구, Windows SDK, WebView2 |
-| Linux | WebKitGTK 4.1, GTK 3, AppIndicator. 플로팅 창은 X11/XWayland 필요 |
+| Windows | Visual Studio C++ 빌드 도구, Windows SDK |
+| Linux | Clang, CMake, pkg-config, Fontconfig, XKB, Wayland, Vulkan; X11/XWayland |
 
 ```sh
 npm ci
@@ -59,12 +67,11 @@ PR 제출 전 확인:
 
 ```sh
 npm run check
-cargo test --locked --all-targets
-npx playwright install chromium webkit
+npm test
 npm run test:ui
 ```
 
-UI는 `frontend/`, 수집 로직은 `src/providers/`, 갱신 로직은 `src/service.rs`에서 시작하세요. `METRA_CONFIG_DIR`로 테스트 설정을 분리할 수 있습니다.
+UI는 `desktop-gpui/src/`, 수집 로직은 `src/providers/`, 갱신 로직은 `src/service.rs`에서 시작하세요. `METRA_CONFIG_DIR`로 테스트 설정을 분리할 수 있습니다.
 
 PR은 한 가지 문제에 집중하고 이유, 변경 내용, 검증 방법을 설명하세요. UI 변경에는 스크린샷을 첨부하고, 관련 번역과 README는 7개 언어를 함께 갱신하세요.
 

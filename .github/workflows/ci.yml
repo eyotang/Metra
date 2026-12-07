@@ -1,4 +1,4 @@
-name: Tauri checks and releases
+name: Native checks and releases
 on:
   push:
     branches: [main]
@@ -30,11 +30,16 @@ jobs:
       - name: Linux native libraries
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources" || sources=/etc/apt/sources.list
+          sudo apt-get -o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=- update
+          sudo apt-get install -y clang cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libvulkan-dev mesa-vulkan-drivers xvfb dbus-x11
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
           cache-on-failure: true
+          workspaces: |
+            . -> target
+            desktop-gpui -> target
       - run: npm ci
       - run: npm run frontend:build
       - run: cargo fmt --all -- --check
@@ -43,13 +48,42 @@ jobs:
         run: cargo test --locked --no-default-features --lib providers::codex::boundary_tests
       - run: cargo check --locked --all-targets
       - run: cargo test --locked --all-targets
-      - name: Windows installer and legacy upgrade acceptance before release
+      - run: cargo fmt --manifest-path desktop-gpui/Cargo.toml -- --check
+      - run: cargo test --locked --manifest-path desktop-gpui/Cargo.toml
+      - run: cargo build --locked --manifest-path desktop-gpui/Cargo.toml --features native-smoke
+      - name: Native GPUI acceptance (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- xvfb-run -a node scripts/smoke-gpui.mjs
+          dbus-run-session -- xvfb-run -a node scripts/smoke-gpui.mjs --legacy-status
+      - name: Native GPUI acceptance (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: |
+          node scripts/smoke-gpui.mjs
+          node scripts/smoke-gpui.mjs --legacy-status
+      - name: Inactive native bubble repaint (macOS)
+        if: runner.os == 'macOS'
+        env:
+          METRA_IDLE_SMOKE_SECONDS: 330
+        run: node scripts/smoke-gpui.mjs --idle
+      - name: Native bubble repaint (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/smoke-gpui.mjs --idle
+      - name: Native composited surfaces (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/smoke-gpui.mjs --pixels
+      - name: Native bubble repaint (Linux)
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a node scripts/smoke-gpui.mjs --idle
+      - name: Windows installer and published-version upgrade acceptance before release
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
         shell: pwsh
         run: |
           node scripts/package-native.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/test-windows-upgrade.ps1
+          foreach ($baseline in @('0.2.2', '0.5.18', '0.6.0')) {
+            ./scripts/test-windows-upgrade.ps1 -BaselineVersion $baseline
+          }
       - name: Build native desktop acceptance application
         if: runner.os != 'Linux'
         run: cargo build --locked --features desktop-smoke,custom-protocol
@@ -70,8 +104,8 @@ jobs:
           else
             npx playwright install chromium webkit
           fi
-      - name: Component and rendering checks (Chromium and WebKit)
-        run: npm run test:ui
+      - name: Legacy rendering regression (Chromium and WebKit)
+        run: npm run test:legacy-ui
       - name: UI screenshots and failure traces
         if: always()
         uses: actions/upload-artifact@v7
@@ -108,8 +142,10 @@ jobs:
       - name: Linux native libraries
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources" || sources=/etc/apt/sources.list
+          sudo apt-get -o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=- update
+          sudo apt-get install -y clang cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libvulkan-dev mesa-vulkan-drivers xvfb dbus-x11
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
       - run: npm ci
       - name: Require the release tag to match Cargo.toml
@@ -117,11 +153,33 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
           test "$GITHUB_REF_NAME" = "v$version"
-      - name: Universal macOS application and DMG
+      - name: Install universal macOS targets
         if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build the universal macOS application and DMG
+        if: runner.os == 'macOS'
+        id: macos_package
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          if [[ -n "$APPLE_CERTIFICATE" || -n "$APPLE_CERTIFICATE_PASSWORD" ]]; then
+            : "${APPLE_CERTIFICATE:?Set the Developer ID Application PKCS#12 in the release environment}"
+            : "${APPLE_CERTIFICATE_PASSWORD:?Set the PKCS#12 export password in the release environment}"
+            echo 'developer_id=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::No Developer ID configured. The ad-hoc signed DMG may prompt for Keychain access after each upgrade.'
+          fi
           node scripts/package-native.mjs --universal
+      - name: Verify the Developer ID signature inside the release DMG
+        if: steps.macos_package.outputs.developer_id == 'true'
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "release-assets/Metra-${GITHUB_REF_NAME#v}-macos-universal.dmg"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          codesign --verify --deep --strict --all-architectures \
+            -R='identifier "dev.metra.desktop" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' \
+            "$mount_dir/Metra.app"
       - name: Linux Debian package
         if: runner.os == 'Linux'
         run: node scripts/package-native.mjs
@@ -133,16 +191,20 @@ jobs:
       - name: Windows installer and portable application
         if: runner.os == 'Windows'
         run: node scripts/package-native.mjs
-      - name: Upgrade from retained v0.2.2 using legacy silent updater arguments
+      - name: Verify silent installation, restart and settings from published versions
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/test-windows-upgrade.ps1
-      - name: Sign Windows updater with the existing release key
+        run: |
+          foreach ($baseline in @('0.2.2', '0.5.18', '0.6.0')) {
+            ./scripts/test-windows-upgrade.ps1 -BaselineVersion $baseline
+          }
+      - name: Sign and verify the Windows release installer
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Reuse the stored Minisign key so already-installed clients still trust releases.
+          METRA_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          METRA_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           cargo run --locked --manifest-path tools/release-sign/Cargo.toml -- "release-assets/Metra-$version-windows-x64-setup.exe"
@@ -172,15 +234,17 @@ jobs:
           pattern: metra-release-*
           merge-multiple: true
           path: release-assets
-      - name: Generate the compatible updater manifest
+      - name: Validate release assets and generate the upgrade feed for existing clients
+        run: node scripts/generate-latest-json.mjs --assets-dir release-assets --output release-assets/latest.json --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node scripts/generate-latest-json.mjs --assets-dir release-assets --output release-assets/latest.json --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
           else
             gh release create "$GITHUB_REF_NAME" --draft --title "Metra ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME}.md"
           fi
+          gh release edit "$GITHUB_REF_NAME" --notes-file "docs/releases/${GITHUB_REF_NAME}.md"
           gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest

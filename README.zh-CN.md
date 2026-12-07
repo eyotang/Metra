@@ -12,6 +12,8 @@
 - **三个工具，一处查看。** 快速了解可用额度、重置时间和使用情况。
 - **按你的习惯来。** 自定义服务顺序、标签、颜色和刷新周期；支持七种界面语言与自动识别。
 
+桌面界面使用 GPUI 和 GPUI Kit，无需 WebView 运行时。
+
 | 用量详情 | 显示设置 |
 | :---: | :---: |
 | <img src="docs/assets/readme/usage-demo.png" alt="用量详情" width="320"> | <img src="docs/assets/readme/settings-demo.png" alt="显示设置" width="320"> |
@@ -25,7 +27,7 @@
 | 系统 | 选择文件 | 安装方式 |
 | --- | --- | --- |
 | macOS | `*-macos-universal.dmg` | 打开 DMG，将 Metra 拖入 Applications。 |
-| Windows x64 | `*-windows-x64-setup.exe` | 运行安装包；也可选择便携 EXE（需已安装 WebView2）。 |
+| Windows x64 | `*-windows-x64-setup.exe` | 运行安装包，或使用便携 EXE。 |
 | Linux x64 | `*-linux-x64.deb` | 安装软件包：`sudo apt install ./Metra-*-linux-x64.deb`。 |
 
 macOS：将应用移入 Applications 后，首次启动前执行，移除隔离标记：
@@ -34,9 +36,15 @@ macOS：将应用移入 Applications 后，首次启动前执行，移除隔离�
 sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 ```
 
-打开 Metra，登录你使用的工具，点击悬浮球即可查看用量。需要读取 Cursor 精确用量时，在设置中开启 **Cursor 兼容模式**，并确认读取本地凭据的授权。拖动即可调整位置，开启吸边后可收在屏幕边缘。
+从临时签名版升级到 Developer ID 签名版时，钥匙串可能会再次询问是否允许 Metra 访问某个项目。选择**始终允许**后，同一开发团队签名的后续版本可以沿用该项目的授权。
+
+打开 Metra，登录你使用的工具，点击悬浮球即可查看用量。需要读取 Cursor 精确用量时，在设置中开启 **Cursor 兼容模式**，并确认读取本地凭据的授权。拖动悬浮球即可调整位置，在 Windows 上也可以拖到其他显示器。开启吸边后，悬浮球会停靠在松手时所在的屏幕边缘。
 
 在设置中调整语言、刷新周期和开机启动。关闭面板后继续后台运行；退出请使用设置或托盘菜单。
+
+Metra 会在启动时检查更新，并在后台运行期间每天检查。检查失败后会依次等待 5、10、20 分钟再重试。若 GitHub 要求等待更久，则按其指定的时间重试。三次重试都失败后，下次自动检查在 24 小时后。
+
+发现新版时，悬浮球会显示提示圆点，托盘菜单会显示新版入口。你也可以在用量面板点击 **检查更新**。如果已是最新版本，面板底部的提示会在 6 秒后自动消失。Windows x64 安装版可在应用内安装经过签名验证的更新。Windows 便携版、macOS 和 Linux 会打开 GitHub 发布页供手动安装。
 
 [Linux 配置](docs/linux.md) · [Omarchy 插件](integrations/omarchy/README.md)
 
@@ -47,8 +55,8 @@ sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 | 系统 | 开发工具 |
 | --- | --- |
 | macOS | Xcode 命令行工具 |
-| Windows | Visual Studio C++ 构建工具、Windows SDK、WebView2 |
-| Linux | WebKitGTK 4.1、GTK 3、AppIndicator；悬浮窗口需要 X11/XWayland |
+| Windows | Visual Studio C++ 构建工具、Windows SDK |
+| Linux | Clang, CMake, pkg-config, Fontconfig, XKB, Wayland, Vulkan; X11/XWayland |
 
 ```sh
 npm ci
@@ -59,12 +67,11 @@ npm run dev
 
 ```sh
 npm run check
-cargo test --locked --all-targets
-npx playwright install chromium webkit
+npm test
 npm run test:ui
 ```
 
-修改界面从 `frontend/` 入手，采集逻辑看 `src/providers/`，刷新逻辑看 `src/service.rs`。使用 `METRA_CONFIG_DIR` 隔离测试配置。
+修改界面从 `desktop-gpui/src/` 入手，采集逻辑看 `src/providers/`，刷新逻辑看 `src/service.rs`。使用 `METRA_CONFIG_DIR` 隔离测试配置。
 
 每个 PR 聚焦一个问题，说明改动原因、效果和验证方式；界面改动附截图。涉及文案或说明时，同步更新七种语言的翻译和 README。
 
