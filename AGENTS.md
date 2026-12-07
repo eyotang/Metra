@@ -8,6 +8,10 @@
 
 README 以 `README.md` 为英语入口，其他版本为 `README.zh-CN.md`、`README.ja.md`、`README.ko.md`、`README.fr.md`、`README.de.md`、`README.ru.md`。每份 README 顶部提供完整语言导航；功能、安装、构建和更新说明发生变化时同步维护各语言版本。 README 正文统一按「软件介绍 → 使用说明 → 开发贡献指南」排列：介绍配当前界面的脱敏演示截图，使用说明优先给出最新版本下载和按系统安装步骤，贡献指南包含开发启动、验证和 PR 指引；保持简洁，详细构建与架构说明放入 `docs/development.md`。
 
+# 发布分支与标签
+
+每次发布新版本，必须先将本次发布的改动（含版本号和发布说明）合入远端 `main`。检出 `main` 上选定的发布提交，执行 `git fetch origin main`，再运行 `git merge-base --is-ancestor HEAD FETCH_HEAD`。只有检查成功，才在该提交上创建并推送 `v<版本号>` 标签，触发发布。
+
 # 发布描述
 
 创建或编辑发布说明（`docs/releases/<tag>.md` 和 GitHub Release 正文）时，始终先写完整英语部分，再写中文部分。每次发布都保留 macOS 的 `xattr` 说明及以下命令，说明在将应用移入 Applications 后、首次启动前执行，用于移除隔离标记：
