@@ -1,4 +1,4 @@
-name: Deploy the public update feed
+name: Deploy desktop update feeds
 on:
   workflow_dispatch:
   workflow_call:
@@ -24,19 +24,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Stage the currently published stable release
+      - name: Stage the public stable release of each registered app
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
-          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release")
-          digest=$(jq -er '.assets[] | select(.name == "latest.json" and .state == "uploaded") | .digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$release")
-          mkdir -p target/metra-update-feed
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir target/metra-update-feed --clobber
-          manifest=target/metra-update-feed/latest.json
-          printf '%s  %s\n' "${digest#sha256:}" "$manifest" | sha256sum --check
-          jq -e --arg tag "$tag" '"v" + .version == $tag' "$manifest" >/dev/null
+          # A rerun from an older release still includes every currently registered app.
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/packaging/cloudflare/apps.json?ref=main" > "$RUNNER_TEMP/apps.json"
+          bash packaging/cloudflare/stage-feeds.sh "$RUNNER_TEMP/apps.json" target/desktop-update-feed
       - name: Deploy static assets
         id: cloudflare
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
@@ -45,20 +40,27 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: '4.173.1'
           command: deploy --config packaging/cloudflare/wrangler.jsonc
-      - name: Verify the public copy
+      - name: Verify every public manifest
         env:
           DEPLOYMENT_URL: ${{ steps.cloudflare.outputs.deployment-url }}
         run: |
           set -euo pipefail
-          url="${DEPLOYMENT_URL%/}/latest.json"
-          for delay in 0 3 8 15 30; do
-            sleep "$delay"
-            if curl --proto '=https' --fail --silent --show-error --max-time 15 "$url" -o "$RUNNER_TEMP/public-latest.json" &&
-               cmp -s target/metra-update-feed/latest.json "$RUNNER_TEMP/public-latest.json"; then
-              echo "Verified $url"
-              echo "Update feed: $url" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+          directory=target/desktop-update-feed
+          for manifest in "$directory"/*/latest.json; do
+            url="${DEPLOYMENT_URL%/}/${manifest#"$directory"/}"
+            verified=false
+            for delay in 0 3 8 15 30; do
+              sleep "$delay"
+              if curl --proto '=https' --fail --silent --show-error --max-time 15 "$url" -o "$RUNNER_TEMP/public-latest.json" &&
+                 cmp -s "$manifest" "$RUNNER_TEMP/public-latest.json"; then
+                verified=true
+                break
+              fi
+            done
+            if [[ $verified != true ]]; then
+              echo "Public manifest differs from the published release at $url" >&2
+              exit 1
             fi
+            echo "Verified $url"
+            echo "- $url" >> "$GITHUB_STEP_SUMMARY"
           done
-          echo "Public update feed differs from the published release" >&2
-          exit 1

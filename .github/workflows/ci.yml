@@ -149,7 +149,7 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" |
             jq -er '.result.subdomain | select(test("^[a-z0-9-]+$"))')
           worker=$(jq -er '.name' packaging/cloudflare/wrangler.jsonc)
-          echo "url=https://$worker.$subdomain.workers.dev/latest.json" >> "$GITHUB_OUTPUT"
+          echo "url=https://$worker.$subdomain.workers.dev/metra/latest.json" >> "$GITHUB_OUTPUT"
 
   release-artifacts:
     if: startsWith(github.ref, 'refs/tags/v')
