@@ -97,7 +97,7 @@ The standalone `tools/release-sign` reads `METRA_SIGNING_PRIVATE_KEY` and the op
 
 The Metra `release` environment needs a credential that can push to `eyotang/app-update`. Configure `APP_UPDATE_TOKEN` with **Contents** read and write access to that repository or `APP_UPDATE_DEPLOY_KEY` with the private half of a dedicated writable deploy key. Each application publishes only its own directory.
 
-The `app-update` repository holds the Cloudflare credentials and deployment workflow. Every push to its `main` branch queues a deployment of all application manifests to the existing `app-update` Worker. The workflow verifies the public response for each application, including the original Metra paths `/` and `/latest.json`. The deployment token needs **Editor** for the existing Worker. [Workers roles and scopes](https://developers.cloudflare.com/workers/authorization/workers/)
+The `app-update` repository holds the Cloudflare credentials and deployment workflow. Every push to its `main` branch queues a deployment of all application manifests to the existing `app-update` Worker. The workflow verifies each manifest at `/<app>/latest.json`. Only `/metra/latest.json` serves the Metra manifest on this Worker. The deployment token needs **Editor** for the existing Worker. [Workers roles and scopes](https://developers.cloudflare.com/workers/authorization/workers/)
 
 Recover a failed release at the step where it stopped.
 
