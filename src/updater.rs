@@ -9,12 +9,14 @@ use std::{
 };
 
 pub const UPDATE_PUBLIC_KEY: &str = include_str!("../assets/update-public-key.txt");
-const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/eyotang/Metra/releases/latest";
+const CLOUDFLARE_FEED_URL: Option<&str> = option_env!("METRA_UPDATE_FEED_URL");
+const GITHUB_FEED_URL: &str =
+    "https://github.com/eyotang/Metra/releases/latest/download/latest.json";
 const RELEASES_URL: &str = "https://github.com/eyotang/Metra/releases";
 const MAX_RELEASE_BYTES: u64 = 256 * 1024;
 const MAX_RELEASE_NOTES_CHARS: usize = 8192;
-#[cfg(windows)]
-const MAX_SIGNATURE_BYTES: u64 = 4096;
+#[cfg(any(windows, test))]
+const MAX_SIGNATURE_BYTES: usize = 4096;
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -25,7 +27,7 @@ pub struct UpdateStatus {
     pub downloading: bool,
     #[cfg(any(windows, test))]
     #[serde(skip)]
-    windows_installer: bool,
+    windows_signature: Option<String>,
 }
 
 #[derive(Debug)]
@@ -45,19 +47,22 @@ impl From<String> for CheckError {
 
 #[cfg(any(windows, test))]
 #[derive(Deserialize)]
-struct ReleaseAsset {
-    name: String,
-    state: String,
-    size: u64,
+struct WindowsUpdate {
+    url: String,
+    signature: String,
+}
+#[cfg(any(windows, test))]
+#[derive(Deserialize)]
+struct Platforms {
+    #[serde(rename = "windows-x86_64")]
+    windows: Option<WindowsUpdate>,
 }
 #[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    draft: bool,
-    prerelease: bool,
-    body: Option<String>,
+struct UpdateManifest {
+    version: String,
+    notes: Option<String>,
     #[cfg(any(windows, test))]
-    assets: Vec<ReleaseAsset>,
+    platforms: Platforms,
 }
 #[derive(Default)]
 pub struct Updater {
@@ -82,41 +87,38 @@ fn version(value: &str) -> Option<[u64; 3]> {
         .collect::<Option<Vec<_>>>()?;
     parts.try_into().ok()
 }
-fn parse_release(bytes: &[u8], current: &str) -> Result<UpdateStatus, String> {
-    let release: Release = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if release.draft || release.prerelease {
-        return Ok(UpdateStatus::default());
-    }
-    let tag = release
-        .tag_name
-        .strip_prefix('v')
-        .ok_or("Invalid release tag")?;
-    let available = version(tag).ok_or("Invalid release version")?;
+fn parse_manifest(bytes: &[u8], current: &str) -> Result<UpdateStatus, String> {
+    let manifest: UpdateManifest =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let available = version(&manifest.version).ok_or("Invalid release version")?;
     let current = version(current).ok_or("Invalid current version")?;
     if available <= current {
         return Ok(UpdateStatus::default());
     }
     #[cfg(any(windows, test))]
-    let windows_installer = {
-        let installer = windows_installer_name(tag);
-        let signature = format!("{installer}.sig");
-        [installer, signature].iter().all(|name| {
-            release
-                .assets
-                .iter()
-                .any(|asset| asset.name == *name && asset.state == "uploaded" && asset.size > 0)
-        })
+    let windows_signature = if let Some(installer) = manifest.platforms.windows {
+        let signature = installer.signature.trim();
+        if installer.url != windows_installer_url(&manifest.version)
+            || signature.is_empty()
+            || signature.len() > MAX_SIGNATURE_BYTES
+        {
+            return Err("Invalid Windows installer in update manifest".into());
+        }
+        decode_signature(signature)?;
+        Some(signature.to_owned())
+    } else {
+        None
     };
     Ok(UpdateStatus {
-        version: Some(tag.into()),
-        notes: release
-            .body
+        version: Some(manifest.version),
+        notes: manifest
+            .notes
             .as_deref()
             .map(str::trim)
             .filter(|notes| !notes.is_empty())
             .map(|notes| notes.chars().take(MAX_RELEASE_NOTES_CHARS).collect()),
         #[cfg(any(windows, test))]
-        windows_installer,
+        windows_signature,
         ..UpdateStatus::default()
     })
 }
@@ -125,11 +127,12 @@ pub fn release_page(version: &str) -> Option<String> {
     Some(format!("{RELEASES_URL}/tag/v{version}"))
 }
 #[cfg(any(windows, test))]
-fn windows_installer_name(version: &str) -> String {
-    format!("Metra-{version}-windows-x64-setup.exe")
+fn windows_installer_url(version: &str) -> String {
+    format!("{RELEASES_URL}/download/v{version}/Metra-{version}-windows-x64-setup.exe")
 }
 fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(15))
         .user_agent(concat!("Metra/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -163,11 +166,7 @@ fn download(request: reqwest::blocking::RequestBuilder, limit: u64) -> Result<Ve
     read_body(response, limit)
 }
 
-fn github_rate_limit_wait(
-    status: StatusCode,
-    headers: &HeaderMap,
-    now: SystemTime,
-) -> Option<Duration> {
+fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     if !matches!(
         status,
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
@@ -189,21 +188,20 @@ fn github_rate_limit_wait(
     retry_after.max(reset_wait)
 }
 
-fn fetch_latest_release(current: &str) -> Result<UpdateStatus, CheckError> {
+fn fetch_manifest(url: &str, current: &str) -> Result<UpdateStatus, CheckError> {
     let response = client()?
-        .get(LATEST_RELEASE_URL)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .get(url)
         .send()
         .map_err(|error| error.to_string())?;
     if let Err(error) = response.error_for_status_ref() {
-        let wait = github_rate_limit_wait(response.status(), response.headers(), SystemTime::now());
+        let wait = rate_limit_wait(response.status(), response.headers(), SystemTime::now());
         return Err(CheckError {
             message: error.to_string(),
             retry_not_before: wait.and_then(|delay| Instant::now().checked_add(delay)),
         });
     }
     let bytes = read_body(response, MAX_RELEASE_BYTES)?;
-    parse_release(&bytes, current).map_err(CheckError::from)
+    parse_manifest(&bytes, current).map_err(CheckError::from)
 }
 
 impl Updater {
@@ -220,9 +218,15 @@ impl Updater {
             .filter(|wait| !wait.is_zero())
     }
     pub fn check(&self) {
-        self.check_with(|| fetch_latest_release(env!("CARGO_PKG_VERSION")));
+        self.check_with(CLOUDFLARE_FEED_URL, |url| {
+            fetch_manifest(url, env!("CARGO_PKG_VERSION"))
+        });
     }
-    fn check_with(&self, fetch: impl FnOnce() -> Result<UpdateStatus, CheckError>) {
+    fn check_with(
+        &self,
+        primary: Option<&str>,
+        mut fetch: impl FnMut(&str) -> Result<UpdateStatus, CheckError>,
+    ) {
         let Ok(mut retry_not_before) = self.retry_not_before.try_lock() else {
             return;
         };
@@ -230,7 +234,20 @@ impl Updater {
             return;
         }
         *retry_not_before = None;
-        match fetch() {
+        let mut request = |url: &str| {
+            fetch(url).map_err(|error| {
+                *retry_not_before = (*retry_not_before).max(error.retry_not_before);
+                error.message
+            })
+        };
+        let result = match primary.filter(|url| !url.is_empty() && *url != GITHUB_FEED_URL) {
+            Some(url) => request(url).or_else(|error| {
+                crate::diagnostics::warn("updater.primary_feed_unavailable", &error);
+                request(GITHUB_FEED_URL)
+            }),
+            None => request(GITHUB_FEED_URL),
+        };
+        match result {
             Ok(mut release) => {
                 crate::diagnostics::info(
                     if release.version.is_some() {
@@ -249,16 +266,19 @@ impl Updater {
                 *status = release;
             }
             Err(error) => {
-                crate::diagnostics::warn("updater.check_failed", &error.message);
-                *retry_not_before = error.retry_not_before;
-                self.status.lock().expect("update status").error = Some(error.message);
+                crate::diagnostics::warn("updater.check_failed", &error);
+                self.status.lock().expect("update status").error = Some(error);
             }
         }
     }
     pub fn supports_install(&self) -> bool {
         #[cfg(windows)]
         {
-            self.status.lock().expect("update status").windows_installer
+            self.status
+                .lock()
+                .expect("update status")
+                .windows_signature
+                .is_some()
                 && is_installed_windows_x64()
         }
         #[cfg(not(windows))]
@@ -272,30 +292,27 @@ impl Updater {
             if !is_installed_windows_x64() {
                 return Err("Portable installations use manual updates".into());
             }
-            let version = {
+            let (version, signature) = {
                 let mut status = self.status.lock().map_err(|_| "Update state unavailable")?;
                 if status.downloading {
                     return Err("Update already in progress".into());
                 }
                 let version = status.version.clone().ok_or("No update available")?;
-                if !status.windows_installer {
-                    return Err("No signed installer for this release".into());
-                }
+                let signature = status
+                    .windows_signature
+                    .clone()
+                    .ok_or("No signed installer for this release")?;
                 status.downloading = true;
-                version
+                (version, signature)
             };
             let result = (|| {
-                let installer_name = windows_installer_name(&version);
-                let url = format!("{RELEASES_URL}/download/v{version}/{installer_name}");
-                let client = client()?;
-                let signature = download(client.get(format!("{url}.sig")), MAX_SIGNATURE_BYTES)?;
-                let signature =
-                    std::str::from_utf8(&signature).map_err(|_| "Invalid update signature")?;
                 let bytes = download(
-                    client.get(url).timeout(Duration::from_secs(300)),
+                    client()?
+                        .get(windows_installer_url(&version))
+                        .timeout(Duration::from_secs(300)),
                     MAX_DOWNLOAD_BYTES,
                 )?;
-                verify_artifact(&bytes, signature)?;
+                verify_artifact(&bytes, &signature)?;
                 let directory = tempfile::Builder::new()
                     .prefix("metra-update-")
                     .tempdir()
@@ -328,6 +345,16 @@ fn is_installed_windows_x64() -> bool {
     cfg!(target_arch = "x86_64")
         && std::env::current_exe().is_ok_and(|path| path.parent() == Some(expected.as_path()))
 }
+fn decode_signature(encoded: &str) -> Result<minisign_verify::Signature, String> {
+    let raw = STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| "Invalid update signature")?;
+    minisign_verify::Signature::decode(
+        std::str::from_utf8(&raw).map_err(|_| "Invalid update signature")?,
+    )
+    .map_err(|error| error.to_string())
+}
+
 pub fn verify_artifact(bytes: &[u8], encoded_signature: &str) -> Result<(), String> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
         return Err("Invalid update download size".into());
@@ -339,13 +366,7 @@ pub fn verify_artifact(bytes: &[u8], encoded_signature: &str) -> Result<(), Stri
         std::str::from_utf8(&public_key).map_err(|_| "Invalid update public key")?,
     )
     .map_err(|error| error.to_string())?;
-    let signature = STANDARD
-        .decode(encoded_signature.trim())
-        .map_err(|_| "Invalid update signature")?;
-    let signature = minisign_verify::Signature::decode(
-        std::str::from_utf8(&signature).map_err(|_| "Invalid update signature")?,
-    )
-    .map_err(|error| error.to_string())?;
+    let signature = decode_signature(encoded_signature)?;
     public_key
         .verify(bytes, &signature, true)
         .map_err(|error| error.to_string())
@@ -355,11 +376,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn release(tag: &str) -> serde_json::Value {
-        json!({
-            "tag_name": tag, "draft": false, "prerelease": false,
-            "body": "Changes", "assets": []
-        })
+    fn manifest(version: &str) -> serde_json::Value {
+        json!({"version": version, "notes": "Changes", "platforms": {}})
     }
 
     #[test]
@@ -367,7 +385,7 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1000);
         let mut headers = HeaderMap::new();
         headers.insert("retry-after", "600".parse().unwrap());
-        let wait = |status, headers: &HeaderMap| github_rate_limit_wait(status, headers, now);
+        let wait = |status, headers: &HeaderMap| rate_limit_wait(status, headers, now);
         assert_eq!(
             wait(StatusCode::TOO_MANY_REQUESTS, &headers),
             Some(Duration::from_secs(600))
@@ -393,72 +411,103 @@ mod tests {
     }
 
     #[test]
-    fn a_check_during_githubs_wait_reuses_the_error_without_a_request() {
+    fn a_check_during_the_servers_wait_reuses_the_error_without_a_request() {
         let updater = Updater::default();
-        updater.check_with(|| {
+        updater.check_with(None, |url| {
+            assert_eq!(url, GITHUB_FEED_URL);
             Err(CheckError {
                 message: "rate limited".into(),
                 retry_not_before: Some(Instant::now() + Duration::from_secs(3600)),
             })
         });
-        updater.check_with(|| panic!("request sent before GitHub's reset"));
+        updater.check_with(None, |_| panic!("request sent before the reset"));
         assert_eq!(updater.status().error.as_deref(), Some("rate limited"));
 
         *updater.retry_not_before.lock().unwrap() = Some(Instant::now());
-        updater.check_with(|| Ok(UpdateStatus::default()));
+        updater.check_with(None, |_| Ok(UpdateStatus::default()));
         assert!(updater.status().error.is_none());
         assert!(updater.rate_limit_wait().is_none());
     }
 
     #[test]
+    fn one_request_on_success_and_one_backup_on_failure() {
+        let primary = "https://updates.example.org/latest.json";
+        let updater = Updater::default();
+        let mut requests = Vec::new();
+        updater.check_with(Some(primary), |url| {
+            requests.push(url.to_owned());
+            Ok(UpdateStatus::default())
+        });
+        assert_eq!(requests, [primary]);
+
+        requests.clear();
+        updater.check_with(Some(primary), |url| {
+            requests.push(url.to_owned());
+            if url == primary {
+                return Err(CheckError {
+                    message: "primary rate limited".into(),
+                    retry_not_before: Some(Instant::now() + Duration::from_secs(300)),
+                });
+            }
+            parse_manifest(br#"{"version":"1.0.0","platforms":{}}"#, "0.6.8").map_err(Into::into)
+        });
+        assert_eq!(requests, [primary, GITHUB_FEED_URL]);
+        assert_eq!(updater.available_version().as_deref(), Some("1.0.0"));
+        assert!(updater.status().error.is_none());
+        updater.check_with(Some(primary), |_| panic!("ignored the primary cooldown"));
+    }
+
+    #[test]
     #[ignore = "requires access to the official release endpoint using the host network configuration"]
     fn official_update_endpoint_is_reachable() {
-        let status = fetch_latest_release("0.0.0").unwrap();
+        let status = fetch_manifest(GITHUB_FEED_URL, "0.0.0").unwrap();
         assert!(status.version.is_some());
-        assert!(status.windows_installer);
+        assert!(status.windows_signature.is_some());
     }
 
     #[test]
     fn only_new_stable_versions_are_offered() {
-        let mut stable = release("v0.5.10");
+        let mut stable = manifest("0.5.10");
         let parse =
-            |value: &serde_json::Value| parse_release(value.to_string().as_bytes(), "0.5.9");
+            |value: &serde_json::Value| parse_manifest(value.to_string().as_bytes(), "0.5.9");
         let status = parse(&stable).unwrap();
         assert_eq!(status.version.as_deref(), Some("0.5.10"));
         assert_eq!(status.notes.as_deref(), Some("Changes"));
-        for tag in ["v0.5.8", "v0.5.9"] {
-            assert!(parse(&release(tag)).unwrap().version.is_none());
+        for tag in ["0.5.8", "0.5.9"] {
+            assert!(parse(&manifest(tag)).unwrap().version.is_none());
         }
-        stable["draft"] = json!(true);
-        assert!(parse(&stable).unwrap().version.is_none());
-        let mut preview = release("v0.6.0-beta");
-        preview["prerelease"] = json!(true);
-        assert!(parse(&preview).unwrap().version.is_none());
-        for tag in ["../bad", "0.6.0", "v1.0", "v01.0.0", "v1.0.0.1"] {
-            assert!(parse(&release(tag)).is_err());
+        stable.as_object_mut().unwrap().remove("notes");
+        assert!(parse(&stable).unwrap().notes.is_none());
+        for tag in ["../bad", "0.6.0-beta", "v0.6.0", "1.0", "01.0.0", "1.0.0.1"] {
+            assert!(parse(&manifest(tag)).is_err());
         }
     }
 
     #[test]
-    fn in_app_install_requires_both_assets_from_the_selected_release() {
-        let mut release = release("v0.6.1");
-        release["assets"] = json!([
-            {"name": "Metra-0.6.1-windows-x64-setup.exe", "state": "uploaded", "size": 30},
-            {"name": "Metra-0.6.0-windows-x64-setup.exe.sig", "state": "uploaded", "size": 10}
-        ]);
-        let parse = |value: &serde_json::Value| {
-            parse_release(value.to_string().as_bytes(), "0.6.0").unwrap()
-        };
-        assert!(!parse(&release).windows_installer);
-        release["assets"][1]["name"] = json!("Metra-0.6.1-windows-x64-setup.exe.sig");
-        release["assets"][1]["state"] = json!("starter");
-        assert!(!parse(&release).windows_installer);
-        release["assets"][1]["state"] = json!("uploaded");
-        assert!(parse(&release).windows_installer);
-        release["assets"][1]["size"] = json!(0);
-        let status = parse(&release);
-        assert!(!status.windows_installer);
-        assert_eq!(status.version.as_deref(), Some("0.6.1"));
+    fn in_app_install_requires_a_signature_and_the_expected_tagged_installer() {
+        let mut feed = manifest("0.6.1");
+        let parse =
+            |value: &serde_json::Value| parse_manifest(value.to_string().as_bytes(), "0.6.0");
+        assert!(parse(&feed).unwrap().windows_signature.is_none());
+        // A syntactically valid Minisign envelope. Installation independently verifies the binary.
+        let mut packet = [0u8; 74];
+        packet[..2].copy_from_slice(b"ED");
+        let signature = STANDARD.encode(format!(
+            "untrusted comment: test\n{}\ntrusted comment: test\n{}\n",
+            STANDARD.encode(packet),
+            STANDARD.encode([0u8; 64])
+        ));
+        feed["platforms"]["windows-x86_64"] =
+            json!({"url": windows_installer_url("0.6.1"), "signature": signature});
+        assert_eq!(
+            parse(&feed).unwrap().windows_signature.as_deref(),
+            Some(signature.as_str())
+        );
+        feed["platforms"]["windows-x86_64"]["url"] = json!(windows_installer_url("0.6.2"));
+        assert!(parse(&feed).is_err());
+        feed["platforms"]["windows-x86_64"]["url"] = json!(windows_installer_url("0.6.1"));
+        feed["platforms"]["windows-x86_64"]["signature"] = json!("invalid");
+        assert!(parse(&feed).is_err());
     }
 
     #[test]

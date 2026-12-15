@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Validate release assets and write the upgrade feed used by published v0.6.0 and older clients.
+// Validate release assets and write the shared desktop update manifest.
 
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -166,6 +166,7 @@ export function generateLatestJson({ assetsDir, output, repository, tag, pubDate
     pubDate,
     version,
   });
+  manifest.notes = readFileSync(join(root, "docs", "releases", `v${version}.md`), "utf8").trim();
   writeFileSync(outputPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   return { manifest, outputPath, version };
 }

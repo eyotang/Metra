@@ -124,10 +124,39 @@ jobs:
       - name: Validate release signing tool
         run: cargo test --locked --manifest-path tools/release-sign/Cargo.toml
 
+  release-feed-url:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    outputs:
+      url: ${{ vars.METRA_UPDATE_FEED_URL || steps.address.outputs.url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve the public Cloudflare update URL
+        if: vars.METRA_UPDATE_FEED_URL == ''
+        id: address
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" && -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::notice::Cloudflare is not configured. This build will use the public GitHub release manifest."
+            exit 0
+          fi
+          subdomain=$(curl --fail --silent --show-error --retry 2 --max-time 20 \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" |
+            jq -er '.result.subdomain | select(test("^[a-z0-9-]+$"))')
+          worker=$(jq -er '.name' packaging/cloudflare/wrangler.jsonc)
+          echo "url=https://$worker.$subdomain.workers.dev/latest.json" >> "$GITHUB_OUTPUT"
+
   release-artifacts:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: verify
+    needs: [verify, release-feed-url]
     environment: release
+    env:
+      METRA_UPDATE_FEED_URL: ${{ needs.release-feed-url.outputs.url }}
     strategy:
       fail-fast: false
       matrix:
@@ -234,7 +263,7 @@ jobs:
           pattern: metra-release-*
           merge-multiple: true
           path: release-assets
-      - name: Validate release assets and generate the upgrade feed for existing clients
+      - name: Validate release assets and generate the update feed
         run: node scripts/generate-latest-json.mjs --assets-dir release-assets --output release-assets/latest.json --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       - name: Publish GitHub release
         env:
@@ -248,3 +277,10 @@ jobs:
           gh release edit "$GITHUB_REF_NAME" --notes-file "docs/releases/${GITHUB_REF_NAME}.md"
           gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+
+  sync-update-feed:
+    needs: publish-release
+    uses: ./.github/workflows/update-feed.yml
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
