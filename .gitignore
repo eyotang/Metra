@@ -3,6 +3,7 @@
 /dist/
 /src-tauri/target/
 /target/
+/.wrangler/
 /release-assets/
 /.idea/
 /.vscode/
