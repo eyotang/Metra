@@ -14,11 +14,11 @@ README 以 `README.md` 为英语入口，其他版本为 `README.zh-CN.md`、`RE
 
 # 发布环境与更新清单
 
-GitHub 的 `release` 环境只允许 `v*` 标签部署。首次上线和发布流程变更都随包含相应工作流的正式版本标签生效。手动补发更新清单时，从包含共享部署流程的已发布 Metra 标签运行 `gh workflow run update-feed.yml --ref v<版本号>`（自 `v0.6.9` 起）。从 `main` 直接运行会被环境保护规则拒绝。
+GitHub 的 `release` 环境只允许 `v*` 标签部署。首次上线和发布流程变更都随包含相应工作流的正式版本标签生效。从 `main` 直接运行会被环境保护规则拒绝。手动补发清单时，使用指向 `app-update` 的已发布 Metra 标签（自 `v0.6.10` 起），例如 `gh workflow run update-feed.yml --ref v0.6.10`。`v0.6.9` 发布失败，其标签保留用于追溯。
 
-首次部署前，确认 Cloudflare 账号 ID 与令牌的授权账号一致，且已启用 `workers.dev` 子域名。按 Cloudflare 的新版角色，创建 `desktop-updates` 需要 Workers 产品级 `Admin`。也可由账号管理员预建该 Worker，之后给部署令牌授予该 Worker 的 `Editor`。自动解析域名还需要 Workers 产品级元数据读取权限。若打包前的域名查询失败，修复授权后重跑原标签发布任务的失败步骤。单独同步清单只会读取当前公开的稳定版。详见[发布与更新说明](docs/development.md#release-tags-and-update-feeds)。
+正式构建使用公开地址 `https://app-update.bensetang.workers.dev/metra/latest.json`。部署令牌应对目标账号下的现有 Worker `app-update` 有编辑权限。若发布在公开安装包前失败，修复后重跑原标签发布任务的失败步骤。单独同步清单只会读取当前公开的稳定版。详见[发布与更新说明](docs/development.md#release-tags-and-update-feeds)。
 
-GitHub Release 公开后，统一由 `update-feed.yml` 读取 `main` 上的 `packaging/cloudflare/apps.json`，汇总所有已登记应用的最新稳定版清单，按应用目录一次性部署到共享 Worker `desktop-updates`。发布完成前，确认公网 `/metra/latest.json` 的版本与本次标签一致，文件与 GitHub Release 的 `latest.json` 逐字节相同。
+GitHub Release 公开后，统一由 `update-feed.yml` 读取 `main` 上的 `packaging/cloudflare/apps.json`，汇总所有已登记应用的最新稳定版清单，按应用目录一次性部署到共享 Worker。发布完成前，确认公网 `/metra/latest.json` 的版本与本次标签一致，文件与 GitHub Release 的 `latest.json` 逐字节相同。兼容地址 `/` 和 `/latest.json` 也应直接返回同一文件。
 
 # 发布描述
 

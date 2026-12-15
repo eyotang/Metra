@@ -124,39 +124,12 @@ jobs:
       - name: Validate release signing tool
         run: cargo test --locked --manifest-path tools/release-sign/Cargo.toml
 
-  release-feed-url:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    environment: release
-    outputs:
-      url: ${{ vars.METRA_UPDATE_FEED_URL || steps.address.outputs.url }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Resolve the public Cloudflare update URL
-        if: vars.METRA_UPDATE_FEED_URL == ''
-        id: address
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" && -z "$CLOUDFLARE_API_TOKEN" ]]; then
-            echo "::notice::Cloudflare is not configured. This build will use the public GitHub release manifest."
-            exit 0
-          fi
-          subdomain=$(curl --fail --silent --show-error --retry 2 --max-time 20 \
-            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" |
-            jq -er '.result.subdomain | select(test("^[a-z0-9-]+$"))')
-          worker=$(jq -er '.name' packaging/cloudflare/wrangler.jsonc)
-          echo "url=https://$worker.$subdomain.workers.dev/metra/latest.json" >> "$GITHUB_OUTPUT"
-
   release-artifacts:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [verify, release-feed-url]
+    needs: verify
     environment: release
     env:
-      METRA_UPDATE_FEED_URL: ${{ needs.release-feed-url.outputs.url }}
+      METRA_UPDATE_FEED_URL: ${{ vars.METRA_UPDATE_FEED_URL || 'https://app-update.bensetang.workers.dev/metra/latest.json' }}
     strategy:
       fail-fast: false
       matrix:

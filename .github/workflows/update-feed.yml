@@ -33,7 +33,6 @@ jobs:
             "repos/$GITHUB_REPOSITORY/contents/packaging/cloudflare/apps.json?ref=main" > "$RUNNER_TEMP/apps.json"
           bash packaging/cloudflare/stage-feeds.sh "$RUNNER_TEMP/apps.json" target/desktop-update-feed
       - name: Deploy static assets
-        id: cloudflare
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -42,25 +41,26 @@ jobs:
           command: deploy --config packaging/cloudflare/wrangler.jsonc
       - name: Verify every public manifest
         env:
-          DEPLOYMENT_URL: ${{ steps.cloudflare.outputs.deployment-url }}
+          DEPLOYMENT_URL: https://app-update.bensetang.workers.dev
         run: |
           set -euo pipefail
           directory=target/desktop-update-feed
-          for manifest in "$directory"/*/latest.json; do
-            url="${DEPLOYMENT_URL%/}/${manifest#"$directory"/}"
-            verified=false
+          verify_manifest() {
+            local url=$1 manifest=$2 delay
             for delay in 0 3 8 15 30; do
               sleep "$delay"
-              if curl --proto '=https' --fail --silent --show-error --max-time 15 "$url" -o "$RUNNER_TEMP/public-latest.json" &&
+              if [[ $(curl --proto '=https' --silent --show-error --max-time 15 "$url" -o "$RUNNER_TEMP/public-latest.json" -w '%{http_code}') == 200 ]] &&
                  cmp -s "$manifest" "$RUNNER_TEMP/public-latest.json"; then
-                verified=true
-                break
+                echo "Verified $url"
+                echo "- $url" >> "$GITHUB_STEP_SUMMARY"
+                return 0
               fi
             done
-            if [[ $verified != true ]]; then
-              echo "Public manifest differs from the published release at $url" >&2
-              exit 1
-            fi
-            echo "Verified $url"
-            echo "- $url" >> "$GITHUB_STEP_SUMMARY"
+            echo "Public manifest differs from the published release at $url" >&2
+            return 1
+          }
+          for manifest in "$directory"/*/latest.json; do
+            verify_manifest "$DEPLOYMENT_URL/${manifest#"$directory"/}" "$manifest"
           done
+          verify_manifest "$DEPLOYMENT_URL/" "$directory/metra/latest.json"
+          verify_manifest "$DEPLOYMENT_URL/latest.json" "$directory/metra/latest.json"
