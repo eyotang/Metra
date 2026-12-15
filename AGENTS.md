@@ -18,7 +18,7 @@ Metra 的 GitHub `release` 环境只允许 `v*` 标签。首次上线和发布�
 
 GitHub Release 公开后，`update-feed.yml` 校验最新稳定版 `latest.json` 的版本和 SHA-256，再将原文件提交到 `eyotang/app-update` 仓库 `main` 分支的 `metra/latest.json`。只修改 Metra 目录。若其他应用抢先推送，拉取最新 `main` 后重试，内容相同则跳过提交。
 
-`app-update` 仓库每次收到 `main` 推送后，统一校验和发布所有应用目录到同名 Cloudflare Worker。发布完成前，确认公网 [Metra 清单](https://app-update.bensetang.workers.dev/metra/latest.json) 版本与本次标签一致，文件与 GitHub Release 的 `latest.json` 逐字节相同。兼容地址 `/` 和 `/latest.json` 也应直接返回同一文件。
+`app-update` 仓库每次收到 `main` 推送后，统一校验和发布所有应用目录到同名 Cloudflare Worker。每个应用只通过自己的目录提供清单。发布完成前，确认公网 [Metra 清单](https://app-update.bensetang.workers.dev/metra/latest.json) 版本与本次标签一致，文件与 GitHub Release 的 `latest.json` 逐字节相同。
 
 若安装包尚未公开，修复后重跑原标签发布任务的失败步骤。若清单尚未提交，使用已发布的 Metra 标签（自 `v0.6.10` 起）补发，例如 `gh workflow run update-feed.yml --repo eyotang/Metra --ref v0.6.10`。若清单已提交但部署失败，重跑 `app-update` 仓库的部署任务。详见[发布与更新说明](docs/development.md#release-tags-and-update-feeds)。
 
