@@ -83,6 +83,12 @@ Keychain can recognize the application when a certificate is renewed.
 `npm run build:portable` builds the release executable in
 `desktop-gpui/target/release/`; `npm run package` creates named release assets.
 
+### Release tags and update feeds
+
+The GitHub `release` environment accepts only `v*` tags. GitHub rejects deployments from `main`. Merge the version changes, release notes and any workflow changes into remote `main` first. Check out the selected release commit, run `git fetch origin main` and confirm `git merge-base --is-ancestor HEAD FETCH_HEAD` succeeds before creating and pushing the version tag.
+
+The first deployment runs as part of the release whose tag contains the shared workflow. To retry a feed sync or trigger one from another app, select a published Metra tag containing that workflow, starting with `v0.6.9`. For example, run `gh workflow run update-feed.yml --repo eyotang/Metra --ref v0.6.9`. The tag selects the workflow code. Each app’s latest stable release supplies its manifest.
+
 Metra checks for a newer stable version with one HTTPS GET for `latest.json` on Cloudflare Workers Static Assets. If the file is unavailable or invalid, it requests the same asset from the latest public GitHub Release. The manifest contains the version, release notes and the Windows x64 installer signature. When the user accepts an update, the installed Windows app downloads the installer from the matching GitHub tag, verifies it with the embedded Minisign public key, and launches NSIS with `/S /NS`. Windows portable, macOS and Linux open the release page for manual installation.
 
 The native app retries failed checks after 5, 10 and 20 minutes, then waits 24 hours. A successful check restores the daily schedule. Manual failures during a retry sequence or the 24-hour wait after exhaustion leave the pending timer in place. For a 403 or 429 response from either host, the updater observes `Retry-After` in seconds and, when `X-RateLimit-Remaining` is zero, `X-RateLimit-Reset`.
@@ -93,9 +99,11 @@ One Cloudflare Worker named `desktop-updates` serves every registered applicatio
 
 The shared deployment reads the current registry from `main` and stages every application's manifest in a fresh directory. It checks each GitHub asset's SHA-256 digest before publishing the complete directory tree. If any source fails validation, the previous deployment continues serving all applications. After uploading, the workflow verifies every public URL byte for byte and lists the URLs in the run summary. [Cloudflare Static Assets](https://developers.cloudflare.com/workers/static-assets/)
 
-For the tag-based deployment, set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the `release` GitHub environment. The token needs **Workers Scripts – Edit** on the target account. Enable the account’s `workers.dev` subdomain. Metra releases trigger a sync automatically after the signed assets are public. Another app's release pipeline can dispatch `update-feed.yml` in this repository on a published Metra tag that contains the shared workflow. The caller needs permission to dispatch the GitHub workflow. Only the shared deployment needs the Cloudflare credentials. [Cloudflare deployment credentials](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
+Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the `release` GitHub environment. The token needs **Workers Scripts – Edit** on the target account. Enable the account’s `workers.dev` subdomain. Metra releases trigger a sync automatically after the signed assets are public. Other apps need permission to dispatch the shared workflow. [Cloudflare deployment credentials](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
 
 Release builds resolve the feed URL from the account’s Workers subdomain. To use an existing custom domain, set the GitHub Actions variable `METRA_UPDATE_FEED_URL` to the full HTTPS URL of its `latest.json`. For a source build, set the same environment variable before running Cargo. A build with no configured URL reads the public [GitHub Releases manifest](https://github.com/eyotang/Metra/releases/latest/download/latest.json).
+
+### Desktop runtime and verification
 
 Controls use GPUI Kit, with embedded fonts and locale data. Provider refreshes,
 settings saves, sign-in and update operations run off the UI thread. The runtime

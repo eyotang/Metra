@@ -12,6 +12,12 @@ README 以 `README.md` 为英语入口，其他版本为 `README.zh-CN.md`、`RE
 
 每次发布新版本，必须先将本次发布的改动（含版本号和发布说明）合入远端 `main`。检出 `main` 上选定的发布提交，执行 `git fetch origin main`，再运行 `git merge-base --is-ancestor HEAD FETCH_HEAD`。只有检查成功，才在该提交上创建并推送 `v<版本号>` 标签，触发发布。
 
+# 发布环境与更新清单
+
+GitHub 的 `release` 环境只允许 `v*` 标签部署。首次上线和发布流程变更都随包含相应工作流的正式版本标签生效。手动补发更新清单时，从包含共享部署流程的已发布 Metra 标签运行 `gh workflow run update-feed.yml --ref v<版本号>`（自 `v0.6.9` 起）。从 `main` 直接运行会被环境保护规则拒绝。
+
+GitHub Release 公开后，统一由 `update-feed.yml` 读取 `main` 上的 `packaging/cloudflare/apps.json`，汇总所有已登记应用的最新稳定版清单，按应用目录一次性部署到共享 Worker `desktop-updates`。发布完成前，确认公网 `/metra/latest.json` 的版本与本次标签一致，文件与 GitHub Release 的 `latest.json` 逐字节相同。
+
 # 发布描述
 
 创建或编辑发布说明（`docs/releases/<tag>.md` 和 GitHub Release 正文）时，始终先写完整英语部分，再写中文部分。每次发布都保留 macOS 的 `xattr` 说明及以下命令，说明在将应用移入 Applications 后、首次启动前执行，用于移除隔离标记：
