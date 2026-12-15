@@ -42,7 +42,7 @@ Launch Metra, sign in to the tools you use, then click the bubble to see usage. 
 
 Use Settings to change the language, refresh interval or launch-at-startup. Closing a panel keeps Metra running; quit from Settings or the tray menu.
 
-Metra checks for updates at startup and daily while running. It reads a small file from Cloudflare. If that request fails, it reads the same file from GitHub Releases. If both fail, Metra retries after 5, 10 and 20 minutes and respects any longer wait the server requests. After three failed retries, the next automatic check is 24 hours later.
+Metra checks for updates at startup and daily while running. It reads its update manifest from `/metra/latest.json` on Cloudflare. If that request fails, it reads the same file from GitHub Releases. If both fail, Metra retries after 5, 10 and 20 minutes and respects any longer wait the server requests. After three failed retries, the next automatic check is 24 hours later.
 
 A dot on the floating bubble and a tray menu item indicate an available update. You can also choose **Check for updates** in the usage panel. If Metra is up to date, a message appears at the bottom of the panel for six seconds. The Windows x64 installed version can apply signed updates in Metra. The Windows portable version, macOS and Linux open the GitHub release page for manual installation.
 
