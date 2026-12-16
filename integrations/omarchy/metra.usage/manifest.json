@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "metra.usage",
   "name": "Metra Usage",
-  "version": "0.6.11",
+  "version": "0.6.12",
   "author": "Metra",
   "license": "MIT",
   "description": "Usage for signed-in Cursor, Codex, Claude Code and Antigravity accounts in a native hover panel.",

@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::base::Switch;
 use gpui_kit::component::{
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     popover::Popover,
     searchable_list::{SearchableListItem, SearchableVec},
@@ -40,7 +41,7 @@ impl Dashboard {
             if let Change::Autostart(enabled) = change {
                 platform::set_autostart(enabled)?;
             }
-            let result = service.update_settings(|settings| change.apply(settings));
+            let result = service.apply_change(&change);
             if result.is_err() && matches!(change, Change::Autostart(_)) {
                 let _ = platform::set_autostart(settings.autostart);
             }
@@ -266,6 +267,8 @@ impl Dashboard {
         }
         for provider in s.bubble_provider_order.iter().copied() {
             let name = provider.name();
+            let visible = s.bubble_visible_providers.contains(&provider);
+            let last_visible = visible && s.bubble_visible_providers.len() == 1;
             let (_, color) = s.bubble_style(provider);
             let accent = provider_accent(color);
             let Some((_, input, _, focus)) = self.labels.iter().find(|(p, ..)| *p == provider)
@@ -307,69 +310,108 @@ impl Dashboard {
                     })
                 });
             let color_picker = Self::provider_color(provider, name, color, busy, t, cx);
-            let row =
-                div()
-                    .id(name)
-                    .relative()
-                    .v_flex()
-                    .mt(px(7.))
-                    .gap(px(6.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgba(0xffffff10))
-                    .bg(rgba(0xffffff03))
-                    .py(px(8.))
-                    .px(px(10.))
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .when(s.bubble_provider_order.len() > 1, |row| row.child(handle))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(accent)
-                                    .child(name),
-                            ),
+            let visibility = Checkbox::new(("provider-visible", provider as usize))
+                .accessibility_label(
+                    t.format("config.providerVisible", &[("provider", name.into())]),
+                )
+                .tooltip(if last_visible {
+                    t.t("config.keepOne")
+                } else {
+                    t.format(
+                        if visible {
+                            "config.hideProvider"
+                        } else {
+                            "config.showProvider"
+                        },
+                        &[("provider", name.into())],
                     )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(
-                                div().w(px(49.)).flex_none().child(
-                                    Input::new(input)
-                                        .small()
-                                        .min_h(px(30.))
-                                        .rounded(px(7.))
-                                        .px(px(5.))
-                                        .text_align(TextAlign::Center)
-                                        .text_color(accent)
-                                        .bg(rgb(0x1c2538))
-                                        .border_color(rgb(0x545868))
-                                        .aria_label(t.format(
+                })
+                .checked(visible)
+                .disabled(busy || last_visible)
+                .on_change(cx.listener(move |this, visible: &bool, _, cx| {
+                    this.save(
+                        Change::Visible {
+                            provider,
+                            visible: *visible,
+                        },
+                        cx,
+                    );
+                }));
+            let row = div()
+                .id(name)
+                .relative()
+                .v_flex()
+                .mt(px(7.))
+                .gap(px(6.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgba(0xffffff10))
+                .bg(rgba(0xffffff03))
+                .py(px(8.))
+                .px(px(10.))
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .when(s.bubble_provider_order.len() > 1, |row| row.child(handle))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(accent)
+                                .child(name),
+                        )
+                        .child(visibility)
+                        .map(|header| {
+                            #[cfg(feature = "native-smoke")]
+                            return header.on_children_prepainted(move |bounds, _, _| {
+                                if provider == Provider::Cursor {
+                                    smoke::VISIBILITY.set(Some(bounds.last().unwrap().center()));
+                                }
+                            });
+                            #[cfg(not(feature = "native-smoke"))]
+                            header
+                        }),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(
+                            div().w(px(49.)).flex_none().child(
+                                Input::new(input)
+                                    .small()
+                                    .min_h(px(30.))
+                                    .rounded(px(7.))
+                                    .px(px(5.))
+                                    .text_align(TextAlign::Center)
+                                    .text_color(accent)
+                                    .bg(rgb(0x1c2538))
+                                    .border_color(rgb(0x545868))
+                                    .aria_label(
+                                        t.format(
                                             "config.bubbleLabel",
                                             &[("provider", name.into())],
-                                        ))
-                                        .disabled(busy),
-                                ),
-                            )
-                            .child(div().min_w_0().flex_1().child(color_picker))
-                            .map(|fields| {
-                                #[cfg(feature = "native-smoke")]
-                                return fields.on_children_prepainted(move |bounds, _, _| {
-                                    if provider == Provider::Codex {
-                                        smoke::record_color_trigger(bounds[1].center());
-                                    }
-                                });
-                                #[cfg(not(feature = "native-smoke"))]
-                                fields
-                            }),
-                    );
+                                        ),
+                                    )
+                                    .disabled(busy),
+                            ),
+                        )
+                        .child(div().min_w_0().flex_1().child(color_picker))
+                        .map(|fields| {
+                            #[cfg(feature = "native-smoke")]
+                            return fields.on_children_prepainted(move |bounds, _, _| {
+                                if provider == Provider::Codex {
+                                    smoke::record_color_trigger(bounds[1].center());
+                                }
+                            });
+                            #[cfg(not(feature = "native-smoke"))]
+                            fields
+                        }),
+                );
             let row_bounds = Rc::new(Cell::new(None));
             let measured_bounds = row_bounds.clone();
             let row = row.child(
@@ -802,6 +844,7 @@ pub(super) mod smoke {
 
     thread_local! {
         static ROWS: Cell<[Option<Bounds<Pixels>>; Provider::ALL.len()]> = const { Cell::new([None; Provider::ALL.len()]) };
+        pub(crate) static VISIBILITY: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
         static LANGUAGE_TRIGGER: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
         static COLOR_TRIGGER: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
         static COLOR_SWATCH: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };

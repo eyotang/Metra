@@ -40,7 +40,9 @@ When upgrading from an ad-hoc signed build to a Developer ID release, Keychain m
 
 Metra scans for installed tools at startup. In **Settings**, click **Sign in** next to a tool and finish signing in. Metra checks again automatically. To find a newly installed tool, click **Rescan tools**.
 
-Only tools you’re signed in to appear in the usage panel, bubble and status bar. Metra adds each tool once and keeps its order, label and color across sign-outs and reinstalls.
+The usage panel shows all tools you’re signed in to. Metra adds each tool once and keeps its order, label and color across sign-outs and reinstalls.
+
+In **Settings → Provider display**, select the tools to show in the bubble and status bar. Metra still detects hidden tools automatically and shows them in the usage panel. Your choices persist across restarts.
 
 Click the bubble to see usage. For exact Cursor usage, enable **Cursor compatibility** in Settings and allow Metra to read local credentials.
 

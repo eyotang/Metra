@@ -151,7 +151,26 @@ fn old_two_provider_sqlite_settings_preserve_order_without_adding_undetected_too
     assert_eq!(settings.codex_bubble_color, "#4bd8c0");
     assert_eq!(settings.claude_bubble_color, "#e99068");
     assert!(settings.bubble_snap_enabled);
-    assert!(settings.bubble_visible_providers.is_empty());
+    assert_eq!(
+        settings.bubble_visible_providers,
+        [Provider::Codex, Provider::Cursor]
+    );
+}
+
+#[test]
+fn visibility_migrates_profiles_upgraded_through_v0611_without_unhiding_saved_choices() {
+    use Provider::*;
+    let profile = r#"{"bubbleProviderOrder":["codex","cursor","claude","agy"],"bubbleVisibleProviders":["cursor","cursor","claude"]}"#;
+    let mut settings = serde_json::from_str::<AppSettings>(profile)
+        .unwrap()
+        .normalized();
+    assert_eq!(settings.bubble_visible_providers, [Cursor, Claude, Agy]);
+    settings.bubble_visible_providers.retain(|&id| id != Agy);
+    let saved = serde_json::to_string(&settings).unwrap();
+    let reloaded = serde_json::from_str::<AppSettings>(&saved)
+        .unwrap()
+        .normalized();
+    assert_eq!(reloaded.bubble_visible_providers, [Cursor, Claude]);
 }
 
 #[test]

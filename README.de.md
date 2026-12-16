@@ -40,7 +40,9 @@ Beim Wechsel von einer Ad-hoc-signierten Version zu einer mit Developer ID signi
 
 Metra sucht beim Start nach installierten Tools. Klicken Sie in den **Einstellungen** neben dem Tool auf **Anmelden** und folgen Sie den Anweisungen. Metra prüft die Anmeldung anschließend automatisch. Nach der Installation eines neuen Tools klicken Sie auf **Tools suchen**.
 
-In der Nutzungsübersicht, der Blase und der Statusleiste erscheinen nur Tools, bei denen Sie angemeldet sind. Metra fügt jedes Tool nur einmal hinzu. Reihenfolge, Beschriftung und Farbe bleiben auch nach Abmeldung oder Deinstallation erhalten.
+Die Nutzungsübersicht zeigt alle Tools, bei denen Sie angemeldet sind. Metra fügt jedes Tool nur einmal hinzu. Reihenfolge, Beschriftung und Farbe bleiben auch nach Abmeldung oder Deinstallation erhalten.
+
+Wählen Sie unter **Einstellungen → Anbieteranzeige** die Tools aus, die in der Blase und der Statusleiste erscheinen sollen. Metra erkennt ausgeblendete Tools weiterhin automatisch und zeigt sie in der Nutzungsübersicht an. Ihre Auswahl bleibt nach einem Neustart erhalten.
 
 Klicken Sie auf die Blase, um die Nutzung zu sehen. Für genaue Cursor-Daten die **Cursor-Kompatibilität** in den Einstellungen aktivieren und dem Lesen lokaler Zugangsdaten zustimmen.
 

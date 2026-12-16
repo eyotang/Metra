@@ -16,6 +16,7 @@ use crate::{
         cursor::CursorProvider,
     },
     settings::{AppSettings, SettingsStore},
+    settings_change::Change,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,11 +71,7 @@ impl RefreshService {
         let snapshot = self.snapshot.lock().expect("snapshot lock").clone();
         let mut settings = self.settings.lock().expect("settings lock").clone();
         // Show signed-in tools immediately, even while a first import is still being saved.
-        let active = snapshot.active_providers();
-        settings
-            .bubble_provider_order
-            .retain(|id| active.contains(id));
-        settings.import_providers(&active);
+        settings.retain_active(&snapshot.active_providers());
         AppPayload { snapshot, settings }
     }
 
@@ -126,7 +123,10 @@ impl RefreshService {
             .any(|id| !settings.bubble_provider_order.contains(id))
         {
             match self.store.import_detected(&settings, &active) {
-                Ok(order) => settings.bubble_provider_order = order,
+                Ok(saved) => {
+                    settings.bubble_provider_order = saved.bubble_provider_order;
+                    settings.bubble_visible_providers = saved.bubble_visible_providers;
+                }
                 Err(error) => diagnostics::warn("provider.import_failed", error),
             }
         }
@@ -242,13 +242,45 @@ impl RefreshService {
         result
     }
 
+    pub fn apply_change(&self, change: &Change) -> Result<AppSettings, String> {
+        self.try_update_settings(|settings| {
+            if let Change::Visible { provider, .. } = change {
+                let active = self
+                    .snapshot
+                    .lock()
+                    .expect("snapshot lock")
+                    .active_providers();
+                if !active.contains(provider) {
+                    return Ok(());
+                }
+                // A provider can be shown before the full scan has finished importing it.
+                settings.import_providers(&active);
+                let mut view = settings.clone();
+                view.retain_active(&active);
+                change.validate(&view)?;
+            }
+            change.apply(settings);
+            Ok(())
+        })
+    }
+
     pub fn update_settings(
         &self,
         change: impl FnOnce(&mut AppSettings),
     ) -> Result<AppSettings, String> {
+        self.try_update_settings(|settings| {
+            change(settings);
+            Ok(())
+        })
+    }
+
+    fn try_update_settings(
+        &self,
+        change: impl FnOnce(&mut AppSettings) -> Result<(), String>,
+    ) -> Result<AppSettings, String> {
         let mut settings = self.settings.lock().map_err(|_| "配置锁异常".to_string())?;
         let mut candidate = settings.clone();
-        change(&mut candidate);
+        change(&mut candidate)?;
         let candidate = candidate.normalized();
         self.store.save(&candidate)?;
         crate::providers::cursor_token::set_enabled(candidate.cursor_compat_enabled);
@@ -376,6 +408,10 @@ mod refresh_selection_tests {
             [Cursor, Codex, Agy]
         );
         assert_eq!(
+            first.payload().settings.bubble_visible_providers,
+            [Cursor, Codex, Agy]
+        );
+        assert_eq!(
             first.payload().snapshot.cursor.status,
             ProviderStatus::Available
         );
@@ -409,6 +445,17 @@ mod refresh_selection_tests {
             [Agy, Codex]
         );
         assert_eq!(store.load().bubble_provider_order, [Agy, Cursor, Codex]);
+        assert!(
+            restarted
+                .payload()
+                .settings
+                .bubble_visible_providers
+                .is_empty()
+        );
+        assert_eq!(
+            serde_json::to_value(restarted.payload()).unwrap()["settings"]["bubbleVisibleProviders"],
+            serde_json::json!([])
+        );
         assert_eq!(writes(), 0);
         restarted.claude = Arc::new(Stub(Claude, ProviderStatus::Available));
         restarted.refresh(true);
@@ -419,6 +466,11 @@ mod refresh_selection_tests {
         );
         let saved = store.load();
         assert_eq!(saved.bubble_provider_order, [Agy, Cursor, Codex, Claude]);
+        assert_eq!(saved.bubble_visible_providers, [Cursor, Claude]);
+        assert_eq!(
+            restarted.payload().settings.bubble_visible_providers,
+            [Claude]
+        );
         assert_eq!(saved.agy_bubble_label, "AG");
         assert_eq!(saved.codex_bubble_color, "#ff6b6b");
         assert_eq!(saved.refresh_minutes, 15);
@@ -431,7 +483,50 @@ mod refresh_selection_tests {
             restored.payload().settings.bubble_provider_order,
             saved.bubble_provider_order
         );
+        assert_eq!(
+            restored.payload().settings.bubble_visible_providers,
+            [Cursor, Claude]
+        );
         assert_eq!(writes(), 1);
+    }
+
+    #[test]
+    fn visibility_does_not_disable_collection_or_forget_signed_out_tools() {
+        use Provider::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.db"));
+        let mut service = isolated_service(&store, &[Cursor, Agy]);
+        let set = |provider, visible| Change::Visible { provider, visible };
+        service.refresh(true);
+        service.apply_change(&set(Agy, false)).unwrap();
+        service.refresh(true);
+        let data = service.payload();
+        assert_eq!(data.snapshot.active_providers(), [Cursor, Agy]);
+        assert_eq!(data.settings.bubble_provider_order, [Cursor, Agy]);
+        assert_eq!(data.settings.bubble_visible_providers, [Cursor]);
+        assert!(service.apply_change(&set(Cursor, false)).is_err());
+        service.agy = Arc::new(Stub(Agy, ProviderStatus::NotLoggedIn));
+        service.refresh(true);
+        assert_eq!(service.payload().snapshot.login_candidates(), [Agy]);
+        let service = isolated_service(&store, &[Agy]);
+        service.refresh(true);
+        assert!(
+            service
+                .payload()
+                .settings
+                .bubble_visible_providers
+                .is_empty()
+        );
+        service.apply_change(&set(Agy, true)).unwrap();
+        // The offline Cursor choice must survive, but cannot count as an active item.
+        assert!(service.apply_change(&set(Agy, false)).is_err());
+        assert_eq!(store.load().bubble_visible_providers, [Cursor, Agy]);
+        let restarted = isolated_service(&store, &[Cursor, Agy]);
+        restarted.refresh(true);
+        assert_eq!(
+            restarted.payload().settings.bubble_visible_providers,
+            [Cursor, Agy]
+        );
     }
 
     #[test]
@@ -509,6 +604,8 @@ mod refresh_selection_tests {
         .unwrap();
         service.refresh(true);
         previous["bubbleProviderOrder"] = serde_json::json!(["codex", "agy"]);
+        previous["bubbleVisibleProviders"] = serde_json::json!(["codex", "agy"]);
+        previous["bubbleVisibilityVersion"] = serde_json::json!(1);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&read()).unwrap(),
             previous

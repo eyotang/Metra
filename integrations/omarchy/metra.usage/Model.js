@@ -1,9 +1,13 @@
 // Presentation only: percentages always come from the existing Rust collectors.
-function providers(payload) {
+function providers(payload, includeHidden) {
   if (!payload || !payload.snapshot) return []
   var settings = payload.settings || {}
   var order = settings.bubbleProviderOrder || Object.keys(payload.snapshot)
-  return order.filter(function(id) { return payload.snapshot[id] && payload.snapshot[id].status === "available" })
+  var visible = settings.bubbleVisibleProviders || order
+  return order.filter(function(id) {
+      return (includeHidden || visible.indexOf(id) >= 0)
+        && payload.snapshot[id] && payload.snapshot[id].status === "available"
+    })
     .map(function(id) { return payload.snapshot[id] })
 }
 

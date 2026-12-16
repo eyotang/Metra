@@ -628,7 +628,7 @@ fn smoke(cx: &mut App) {
         .expect("Native smoke requires isolated METRA_CONFIG_DIR");
     cx.spawn(async move |cx| {
         use metra_lib::{model::Provider::{Agy, Claude, Codex, Cursor}, settings::{DisplayMode,UiLanguage},settings_change::Change};
-        for phase in 0..27 {
+        for phase in 0..29 {
             cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
             cx.update(|cx| {
                 let dashboard=cx.global::<Runtime>().dashboard.clone();
@@ -803,11 +803,16 @@ fn smoke(cx: &mut App) {
                         assert_eq!(dashboard.read(cx).service.store.load().codex_bubble_color, metra_lib::settings::BUBBLE_COLOR_PALETTE[0]);
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_,window,cx| {
+                            smoke_click_at(window, cx, preferences::smoke::VISIBILITY.get().unwrap(), MouseButton::Left);
                             dashboard.update(cx, |view,cx| view.navigate(Page::Consent,window,cx));
                         }).unwrap();
                     },
                     18=>{
                         assert!(dashboard.read(cx).page == Page::Consent);
+                        let service = &dashboard.read(cx).service;
+                        assert!(!service.store.load().bubble_visible_providers.contains(&Cursor));
+                        assert_eq!(service.payload().settings.bubble_provider_order, [Cursor, Codex, Claude, Agy]);
+                        assert_eq!(bubble::LAST_RENDERED_USAGE.load(std::sync::atomic::Ordering::SeqCst), 70, "Hiding Cursor should put Codex first in the bubble");
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_,window,cx| {
                             let (work,scale) = native_window::work_area(window,cx).unwrap();
@@ -862,11 +867,21 @@ fn smoke(cx: &mut App) {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| smoke_key(window, cx, "down")).unwrap();
                     },
-                    _ => {
+                    26 => {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| {
                             smoke_key(window, cx, "up");
                             smoke_key(window, cx, "enter");
+                        }).unwrap();
+                    },
+                    27 => {
+                        preferences::smoke::VISIBILITY.set(None);
+                        dashboard.read(cx).settings_scroll.scroll_to_bottom();
+                        cx.global::<Runtime>().panel.unwrap().update(cx, |_, window, _| window.refresh()).unwrap();
+                    },
+                    _ => {
+                        cx.global::<Runtime>().panel.unwrap().update(cx, |_,window,cx| {
+                            smoke_click_at(window, cx, preferences::smoke::VISIBILITY.get().expect("Hidden provider must remain in settings"), MouseButton::Left);
                         }).unwrap();
                     },
                 }
@@ -876,7 +891,9 @@ fn smoke(cx: &mut App) {
         cx.update(|cx| {
             let dashboard = &cx.global::<Runtime>().dashboard;
             assert_eq!(dashboard.read(cx).service.store.load().ui_language, UiLanguage::En, "Language dropdown must save the keyboard selection");
-            std::fs::write(std::path::Path::new(&config).join("native-smoke.result"),"PASS: panel lifecycle, display modes, accessible language dropdown, settings and label drafts, offscreen recovery, bubble clicks, provider drop and keyboard ordering, palette, consent navigation, independent refresh state").unwrap();
+            assert!(dashboard.read(cx).service.store.load().bubble_visible_providers.contains(&Cursor));
+            assert_eq!(bubble::LAST_RENDERED_USAGE.load(std::sync::atomic::Ordering::SeqCst), 77, "Showing Cursor should restore the first bubble row");
+            std::fs::write(std::path::Path::new(&config).join("native-smoke.result"),"PASS: panel lifecycle, display modes, accessible language dropdown, settings and label drafts, offscreen recovery, bubble clicks, provider visibility, drop and keyboard ordering, palette, consent navigation, independent refresh state").unwrap();
             cx.quit();
         });
     }).detach();
@@ -972,7 +989,7 @@ fn migration_smoke(cx: &mut App) {
                 );
                 assert_eq!(
                     saved.bubble_visible_providers,
-                    vec![Provider::Codex, Provider::Cursor]
+                    vec![Provider::Codex, Provider::Cursor, Provider::Agy]
                 );
                 assert!(!saved.autostart);
                 assert_eq!(runtime.bubble.is_none(), runtime._tray.is_some());

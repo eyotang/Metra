@@ -44,6 +44,10 @@ const snapshot = {
 };
 const payload = { snapshot, settings: { bubbleProviderOrder: ["codex", "cursor", "claude"] } };
 assert.equal(model.summary(payload), "X 20%  ·  C —  ·  A 0%", "minimum window, no-quota and exhausted must be distinct");
+const hidden = { snapshot, settings: { ...payload.settings, bubbleVisibleProviders: ["claude", "codex"] } };
+assert.equal(model.summary(hidden), "X 20%  ·  A 0%", "bar respects visibility and display order");
+assert.equal(model.providers(hidden, true).length, 3, "hidden tools remain in the details panel");
+assert.equal(model.summary({ snapshot, settings: { ...payload.settings, bubbleVisibleProviders: [] } }), "Metra · …");
 assert.equal(model.remaining({ quotas: [{ remainingPercent: null }, { remainingPercent: NaN }] }), null);
 assert.equal(model.summary({ snapshot, settings: { bubbleProviderOrder: ["agy", "codex"] } }), "G 65%  ·  X 20%");
 assert.equal(model.name("agy"), "Antigravity");
