@@ -300,14 +300,15 @@ impl Render for Dashboard {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        if self.page != Page::Consent
-            && let Some(UpdateFeedback::Error(error)) = &self.update_feedback
-        {
-            header = header.child(error.clone());
-        }
-        let update_banner = (self.page != Page::Consent)
-            .then(|| self.update_banner(cx))
+        let update = self.updater.status();
+        let inline = self.page != Page::Consent
+            && (update.downloading
+                || update.ready
+                || matches!(self.update_feedback, Some(UpdateFeedback::Error(_))));
+        let update_banner = (self.page != Page::Consent && !inline)
+            .then(|| self.update_banner(&update, t, cx))
             .flatten();
+        let update_strip = inline.then(|| self.update_strip(&update, t, cx));
         if let Some(error) = &self.error {
             header = header.child(error.clone());
         }
@@ -384,6 +385,7 @@ impl Render for Dashboard {
                         .track_scroll(&self.settings_scroll)
                         .child(self.preferences(window, cx)),
                 )
+                .children(update_strip)
                 .child(status);
         }
         if self.page == Page::Consent {
@@ -416,17 +418,19 @@ impl Render for Dashboard {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_mode(true, cx))),
                     )
                 })
-                .child(
-                    Button::new("check-update")
-                        .font_weight(typography::CONTROL_WEIGHT)
-                        .label(t.t("native.checkUpdate"))
-                        .loading(self.update_task.is_some())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.check_update(Some(window.window_handle()), cx)
-                        })),
-                ),
+                .when(!inline, |row| {
+                    row.child(
+                        Button::new("check-update")
+                            .font_weight(typography::CONTROL_WEIGHT)
+                            .label(t.t("native.checkUpdate"))
+                            .loading(self.update_task.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.check_update(Some(window.window_handle()), cx)
+                            })),
+                    )
+                }),
         );
-        panel.child(content).child(status)
+        panel.child(content).children(update_strip).child(status)
     }
 }
 fn main() {

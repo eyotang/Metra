@@ -1,5 +1,6 @@
 use super::*;
-use metra_lib::updater::UpdateStatus;
+use gpui_kit::component::progress::Progress;
+use metra_lib::updater::{DownloadProgress, UpdateStatus};
 use std::time::Duration;
 
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -50,6 +51,48 @@ pub(super) enum UpdateFeedback {
     },
 }
 
+#[derive(Clone, Copy)]
+enum UpdateAction {
+    Check(Option<AnyWindowHandle>),
+    Download,
+    Apply,
+}
+
+fn download_detail(progress: DownloadProgress, t: I18n) -> (Option<u64>, String) {
+    let mb = |bytes| {
+        let text = format!("{:.1} MB", bytes as f64 / 1_000_000.);
+        if matches!(t.locale, "fr" | "de" | "ru") {
+            text.replace('.', ",")
+        } else {
+            text
+        }
+    };
+    let downloaded = mb(progress.downloaded);
+    let (percent, mut detail) = if let Some(total) = progress.total.filter(|&n| n > 0) {
+        let percent = progress.downloaded.min(total) * 100 / total;
+        (
+            Some(percent),
+            t.format(
+                "update.downloadingProgress",
+                &[
+                    ("percent", percent.to_string()),
+                    ("downloaded", downloaded),
+                    ("total", mb(total)),
+                ],
+            ),
+        )
+    } else {
+        (
+            None,
+            t.format("update.downloadingBytes", &[("downloaded", downloaded)]),
+        )
+    };
+    if progress.speed > 0 {
+        detail.push_str(&format!(" · {}/s", mb(progress.speed)));
+    }
+    (percent, detail)
+}
+
 impl Dashboard {
     fn schedule_update(&mut self, delay: Duration, cx: &mut Context<Self>) {
         // Recheck unusually long server deadlines at most once per day without sending a request.
@@ -71,18 +114,57 @@ impl Dashboard {
         }));
     }
     pub(super) fn check_update(&mut self, panel: Option<AnyWindowHandle>, cx: &mut Context<Self>) {
+        self.run_update(UpdateAction::Check(panel), cx);
+    }
+
+    fn run_update(&mut self, action: UpdateAction, cx: &mut Context<Self>) {
         if self.update_task.is_some() {
             return;
         }
         self.update_feedback = None;
         let updater = self.updater.clone();
+        // The shared status holds the latest sample, so a slow frame needs only one wakeup.
+        let (sender, progress) = async_channel::bounded(1);
         let work = cx.background_executor().spawn(async move {
-            updater.check();
-            updater.status()
+            let changed = || {
+                let _ = sender.try_send(());
+            };
+            let result = match action {
+                UpdateAction::Check(None) => {
+                    updater.check();
+                    Ok(false)
+                }
+                UpdateAction::Check(Some(_)) => updater.check_and_download(changed).map(|_| false),
+                UpdateAction::Download => updater.download(changed).map(|_| false),
+                UpdateAction::Apply => updater.apply(),
+            };
+            drop(sender);
+            result
         });
         self.update_task = Some(cx.spawn(async move |this, cx| {
-            let status = work.await;
-            let _ = this.update(cx, |this, cx| this.finish_update_check(panel, status, cx));
+            while progress.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let UpdateAction::Check(panel) = action {
+                    let mut status = this.updater.status();
+                    if let Err(error) = result {
+                        status.error = Some(error);
+                    }
+                    this.finish_update_check(panel, status, cx);
+                } else {
+                    this.update_task = None;
+                    match result {
+                        Ok(true) => cx.quit(),
+                        Ok(false) => {}
+                        Err(error) => this.update_feedback = Some(UpdateFeedback::Error(error)),
+                    }
+                    cx.notify();
+                }
+            });
         }));
         cx.notify();
     }
@@ -112,39 +194,6 @@ impl Dashboard {
         };
         cx.notify();
     }
-    fn install_update(&mut self, cx: &mut Context<Self>) {
-        if self.update_task.is_some() {
-            return;
-        }
-        let updater = self.updater.clone();
-        let work = cx.background_executor().spawn(async move {
-            (|| -> Result<bool, String> {
-                if updater.supports_install() {
-                    updater.install_windows()?;
-                    Ok(true)
-                } else {
-                    let version = updater.available_version().ok_or("No update available")?;
-                    metra_lib::desktop_actions::open_url(
-                        &metra_lib::updater::release_page(&version).ok_or("Invalid version")?,
-                    )?;
-                    Ok(false)
-                }
-            })()
-        });
-        self.update_task = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.update_task = None;
-                match result {
-                    Ok(true) => cx.quit(),
-                    Ok(false) => {}
-                    Err(error) => this.error = Some(error),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
     pub(super) fn login(&mut self, provider: metra_lib::model::Provider, cx: &mut Context<Self>) {
         if self.login_task.is_some() {
             return;
@@ -165,10 +214,165 @@ impl Dashboard {
         self.login_task = Some((provider, task));
         cx.notify();
     }
-    pub(super) fn update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let status = self.updater.status();
-        let version = status.version?;
-        let t = I18n::new(self.service.payload().settings.ui_language);
+    pub(super) fn update_strip(
+        &self,
+        status: &UpdateStatus,
+        t: I18n,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.update_task.is_some();
+        let title = |key| {
+            t.format(
+                key,
+                &[("version", status.version.clone().unwrap_or_default())],
+            )
+        };
+        let mut strip = div()
+            .id("update-strip")
+            .max_h(relative(0.4))
+            .overflow_y_scroll()
+            .v_flex()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(rgba(0xb6a0ff42))
+            .bg(rgb(0x1d2031));
+        let release = Button::new("open-release")
+            .small()
+            .ghost()
+            .h(px(26.))
+            .text_color(rgb(0xc4b6ff))
+            .label(t.t("update.openRelease"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Err(error) = this.updater.open_release() {
+                    this.update_feedback = Some(UpdateFeedback::Error(error));
+                    cx.notify();
+                }
+            }));
+        if status.downloading {
+            let title = title("update.downloadingTitle");
+            let (percent, detail) = status
+                .progress
+                .map(|progress| download_detail(progress, t))
+                .unwrap_or_else(|| (None, t.t("update.starting")));
+            return strip
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("downloading-update")
+                                .role(Role::Status)
+                                .font_weight(typography::CONTROL_WEIGHT)
+                                .child(title.clone()),
+                        )
+                        .child(release),
+                )
+                .child(
+                    Progress::new("update-progress")
+                        .accessibility_label(title)
+                        .with_size(px(4.))
+                        .color(rgb(0xb6a0ff))
+                        .loading(percent.is_none())
+                        .value(percent.unwrap_or_default() as f32),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(rgb(0xb8c1d4))
+                        .child(detail),
+                )
+                .into_any_element();
+        }
+        let mut actions = div().h_flex().flex_wrap().gap(px(6.));
+        if status.ready {
+            strip = strip.child(
+                div()
+                    .id("downloaded-update")
+                    .role(Role::Status)
+                    .font_weight(typography::CONTROL_WEIGHT)
+                    .child(title("update.downloadedTitle")),
+            );
+            let key = if self.updater.supports_install() {
+                "update.restartNow"
+            } else if status.portable {
+                "update.showDownload"
+            } else {
+                "update.openPackage"
+            };
+            actions = actions
+                .child(
+                    Button::new("install-update")
+                        .small()
+                        .primary()
+                        .h(px(28.))
+                        .px(px(11.))
+                        .rounded(px(7.))
+                        .bg(rgb(0xb6a0ff))
+                        .text_color(rgb(0x17132c))
+                        .font_weight(typography::CONTROL_WEIGHT)
+                        .label(t.t(key))
+                        .loading(active)
+                        .disabled(active)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.run_update(UpdateAction::Apply, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("cancel-update")
+                        .small()
+                        .ghost()
+                        .h(px(28.))
+                        .px(px(9.))
+                        .label(t.t("common.cancel"))
+                        .disabled(active)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.updater.cancel();
+                            this.update_feedback = None;
+                            cx.notify();
+                        })),
+                );
+        } else {
+            actions = actions.child(
+                Button::new("retry-update")
+                    .small()
+                    .label(t.t("common.retry"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.check_update(Some(window.window_handle()), cx);
+                    })),
+            );
+        }
+        if let Some(UpdateFeedback::Error(error)) = &self.update_feedback {
+            let error = error.clone();
+            strip = strip.child(
+                div()
+                    .id("update-error")
+                    .role(Role::Status)
+                    .text_color(rgb(0xf2c675))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
+                    })
+                    .child(t.t("update.failed")),
+            );
+            if status.version.is_some() {
+                actions = actions.child(release);
+            }
+        }
+        strip.child(actions).into_any_element()
+    }
+
+    pub(super) fn update_banner(
+        &self,
+        status: &UpdateStatus,
+        t: I18n,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let version = status.version.clone()?;
         let mut view = div()
             .id("update-banner")
             .v_flex()
@@ -205,7 +409,7 @@ impl Dashboard {
                         ],
                     )),
             );
-        if let Some(notes) = status.notes {
+        if let Some(notes) = status.notes.clone() {
             let label = t.t("update.releaseNotes");
             view = view.child(
                 Button::new("update-notes")
@@ -251,7 +455,7 @@ impl Dashboard {
         }
         Some(
             view.child(
-                Button::new("install-update")
+                Button::new("download-update")
                     .small()
                     .outline()
                     .self_start()
@@ -262,13 +466,15 @@ impl Dashboard {
                     .border_color(rgb(0x545868))
                     .text_color(rgb(0xa0adc2))
                     .font_weight(typography::CONTROL_WEIGHT)
-                    .label(t.t(if self.updater.supports_install() {
-                        "native.installUpdate"
-                    } else {
+                    .label(t.t(if status.can_download {
                         "native.openRelease"
+                    } else {
+                        "update.openRelease"
                     }))
                     .disabled(self.update_task.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.run_update(UpdateAction::Download, cx)),
+                    ),
             )
             .into_any_element(),
         )
@@ -278,6 +484,29 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::{Duration, UpdateSchedule, UpdateStatus};
+
+    #[::core::prelude::v1::test]
+    fn progress_includes_the_speed_even_when_size_is_unknown() {
+        use super::{DownloadProgress, I18n, download_detail};
+        let sample = DownloadProgress {
+            downloaded: 34_600_000,
+            total: Some(45_400_000),
+            speed: 2_300_000,
+        };
+        let language = I18n { locale: "zh-CN" };
+        let (percent, text) = download_detail(sample, language);
+        assert_eq!(percent, Some(76));
+        assert_eq!(text, "已完成 76% · 34.6 MB / 45.4 MB · 2.3 MB/s");
+        let (percent, text) = download_detail(
+            DownloadProgress {
+                total: None,
+                ..sample
+            },
+            language,
+        );
+        assert_eq!(percent, None);
+        assert_eq!(text, "已下载 34.6 MB · 2.3 MB/s");
+    }
 
     fn failed_check() -> UpdateStatus {
         let mut status = UpdateStatus::default();

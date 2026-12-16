@@ -52,7 +52,9 @@ Sprache, Aktualisierungsintervall und Autostart in den Einstellungen ändern. Da
 
 Metra sucht beim Start und anschließend täglich nach Updates, solange es läuft. Dazu lädt es die Update-Datei `/metra/latest.json` von Cloudflare. Schlägt der Abruf fehl, lädt es dieselbe Datei von GitHub Releases. Scheitern beide Anfragen, versucht es Metra nach 5, 10 und 20 Minuten erneut und hält längere Wartezeiten ein, die der Server vorgibt. Scheitern alle drei Versuche, folgt die nächste automatische Prüfung nach 24 Stunden.
 
-Ein Punkt auf der schwebenden Blase und ein Eintrag im Tray-Menü weisen auf eine neue Version hin. Im Nutzungsfenster kannst du auch **Nach Updates suchen** auswählen. Wenn Metra aktuell ist, erscheint am unteren Rand des Fensters sechs Sekunden lang ein Hinweis. Die installierte Version für Windows x64 kann signierte Updates direkt in Metra einspielen. Die portable Windows-Version sowie macOS und Linux öffnen die GitHub-Release-Seite zur manuellen Installation.
+Bei automatischen Prüfungen weist Metra nur mit einem Punkt auf der Blase, einem Eintrag im Tray-Menü und einem Banner auf neue Versionen hin. Klicken Sie in der Nutzungsübersicht auf **Nach Updates suchen**, um verfügbare Updates sofort herunterzuladen. Fortschritt und Geschwindigkeit sehen Sie direkt dort. Ist Metra aktuell, erscheint am unteren Rand sechs Sekunden lang ein Hinweis.
+
+Nach der Signaturprüfung aktualisieren Sie die installierte Version für Windows x64 mit **Jetzt neu starten**. Unter macOS und Linux x64 wählen Sie **Paket öffnen**, um die DMG- oder DEB-Datei im Ordner „Downloads“ zu öffnen und die Installation manuell abzuschließen. Bei der portablen Version für Windows x64 finden Sie die neue EXE-Datei über **Im Ordner anzeigen** in „Downloads“. Mit **Abbrechen** verwerfen Sie das Update. Fehlt ein passendes signiertes Paket, öffnet Metra die Release-Seite auf GitHub.
 
 [Linux-Einrichtung](docs/linux.md) · [Omarchy-Widget](integrations/omarchy/README.md)
 

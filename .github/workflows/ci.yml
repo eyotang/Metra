@@ -123,6 +123,8 @@ jobs:
         run: node scripts/verify-omarchy.mjs
       - name: Validate release signing tool
         run: cargo test --locked --manifest-path tools/release-sign/Cargo.toml
+      - name: Validate desktop update manifests
+        run: node --test scripts/generate-latest-json.test.mjs
 
   release-artifacts:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -200,19 +202,6 @@ jobs:
           foreach ($baseline in @('0.2.2', '0.5.18', '0.6.0')) {
             ./scripts/test-windows-upgrade.ps1 -BaselineVersion $baseline
           }
-      - name: Sign and verify the Windows release installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          # Reuse the stored Minisign key so already-installed clients still trust releases.
-          METRA_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          METRA_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          cargo run --locked --manifest-path tools/release-sign/Cargo.toml -- "release-assets/Metra-$version-windows-x64-setup.exe"
-          $env:METRA_UPDATER_ARTIFACT = "release-assets/Metra-$version-windows-x64-setup.exe"
-          $env:METRA_UPDATER_SIGNATURE = "$env:METRA_UPDATER_ARTIFACT.sig"
-          cargo test --locked --no-default-features --test updater_signature_contract release_artifact_matches_embedded_public_key -- --ignored --exact
       - uses: actions/upload-artifact@v7
         with:
           name: metra-release-${{ runner.os }}
@@ -228,6 +217,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -236,8 +228,29 @@ jobs:
           pattern: metra-release-*
           merge-multiple: true
           path: release-assets
+      - name: Build the standalone release signer
+        run: cargo build --locked --manifest-path tools/release-sign/Cargo.toml --target-dir "$RUNNER_TEMP/metra-signer"
+      - name: Sign desktop packages with the existing Minisign key
+        env:
+          METRA_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          METRA_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for suffix in windows-x64-setup.exe windows-x64-portable.exe macos-universal.dmg linux-x64.deb; do
+            "$RUNNER_TEMP/metra-signer/debug/metra-release-sign" "release-assets/Metra-${GITHUB_REF_NAME#v}-$suffix"
+          done
+      - name: Verify desktop packages against the embedded update key
+        run: |
+          mkdir "$RUNNER_TEMP/metra-signatures"
+          for signature in release-assets/*.sig; do
+            METRA_UPDATER_ARTIFACT="${signature%.sig}" METRA_UPDATER_SIGNATURE="$signature" \
+              cargo test --locked --no-default-features --test updater_signature_contract release_artifact_matches_embedded_public_key -- --ignored --exact
+            # Only the Windows installer has a public detached signature.
+            if [[ "$signature" != *-windows-x64-setup.exe.sig ]]; then
+              mv "$signature" "$RUNNER_TEMP/metra-signatures/"
+            fi
+          done
       - name: Validate release assets and generate the update feed
-        run: node scripts/generate-latest-json.mjs --assets-dir release-assets --output release-assets/latest.json --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        run: node scripts/generate-latest-json.mjs --assets-dir release-assets --signatures-dir "$RUNNER_TEMP/metra-signatures" --output release-assets/latest.json --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -25,6 +25,12 @@ let bubbleRenderKey: string | undefined;
 let busy = false;
 const pending = new Set<string>();
 const progressSeen = new Set<string>();
+const updateCommands = new Map([
+  ['check-update', 'check_update'], ['download', 'download_update'],
+  ['install', 'install_update'], ['cancel-update', 'cancel_update'],
+]);
+const updating = () => state.update.downloading || [...updateCommands.keys()].some(action => pending.has(action));
+let updateFailure: string | undefined;
 const drafts = new Map<Provider, string>();
 let noticeTimer: ReturnType<typeof setTimeout>;
 let hoverTimer: ReturnType<typeof setTimeout>;
@@ -86,11 +92,26 @@ async function navigate(mode: Payload['panel']) {
 }
 function perform(action: string) {
   if (busy) return;
-  if (['refresh', 'recheck', 'check-update', 'install'].includes(action)) {
+  if (action === 'refresh' || action === 'recheck') {
+    void runTask(action, () => invoke('refresh', { recheck: action === 'recheck' }));
+    return;
+  }
+  if (action === 'open-release') {
+    void runTask(action, () => invoke('open_update_release'));
+    return;
+  }
+  const command = updateCommands.get(action);
+  if (command) {
+    if (updating()) return;
+    updateFailure = undefined;
     void runTask(action, async () => {
-      if (action === 'refresh' || action === 'recheck') await invoke('refresh', { recheck: action === 'recheck' });
-      else if (action === 'install') await invoke('install_update');
-      else { await invoke('check_update'); state = await invoke<Payload>('get_state'); if (!state.update.version) notify(t('native.upToDate')); }
+      try {
+        await invoke(command);
+        state = await invoke<Payload>('get_state');
+        if (action === 'check-update' && !state.update.version) notify(t('native.upToDate'));
+      } catch (error) {
+        updateFailure = String(error);
+      }
     });
     return;
   }
@@ -143,12 +164,44 @@ function providerCard(p: Provider) {
 }
 function updateBanner() {
   const update = state.update;
-  return html`${update.version ? html`<aside class="update"><strong>${t('update.availableTitle', { version: update.version })}</strong>
+  if (!update.version || update.downloading || update.ready || updateFailure) return nothing;
+  return html`<aside class="update"><strong>${t('update.availableTitle', { version: update.version })}</strong>
     <p>${t('update.versionPath', { current: state.version, next: update.version })}</p>
     ${update.notes ? html`<wa-details appearance="plain" summary=${t('update.releaseNotes')}><p>${update.notes}</p></wa-details>` : nothing}
-    ${button('install', t(update.downloading ? 'update.starting' : state.canInstall ? 'native.installUpdate' : 'native.openRelease'), { disabled: update.downloading })}
-    ${update.error ? html`<p class="stale">${update.error}</p>` : nothing}</aside>` : nothing}
-`;
+    ${button('download', t(update.canDownload ? 'native.openRelease' : 'update.openRelease'), { disabled: updating() })}
+  </aside>`;
+}
+function inlineUpdate() {
+  const { version, downloading, progress, ready, portable } = state.update;
+  const openRelease = version ? button('open-release', t('update.openRelease')) : nothing;
+  if (downloading && version) {
+    const title = t('update.downloadingTitle', { version });
+    const mb = (value: number) => (value / 1e6).toLocaleString(state.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' MB';
+    const percent = progress?.total ? Math.min(100, Math.floor(progress.downloaded * 100 / progress.total)) : null;
+    const text = !progress ? t('update.starting') : progress.total && percent !== null
+      ? t('update.downloadingProgress', { percent, downloaded: mb(progress.downloaded), total: mb(progress.total) })
+      : t('update.downloadingBytes', { downloaded: mb(progress.downloaded) });
+    return html`<aside class="inline-update">
+      <div class="line"><strong role="status">${title}</strong>${openRelease}</div>
+      <wa-progress-bar ?indeterminate=${percent === null} value=${percent ?? 0} label=${title}></wa-progress-bar>
+      <p class="hint">${text}${progress?.speed ? ' · ' + mb(progress.speed) + '/s' : ''}</p>
+    </aside>`;
+  }
+  const error = updateFailure ? html`<p class="stale" role="alert" title=${updateFailure}>${t('update.failed')}</p>` : nothing;
+  if (ready && version) {
+    const apply = state.canInstall ? 'update.restartNow' : portable ? 'update.showDownload' : 'update.openPackage';
+    return html`<aside class="inline-update">
+      <strong role="status">${t('update.downloadedTitle', { version })}</strong>${error}
+      <div class="actions">
+        ${button('install', t(apply), { variant: 'brand', disabled: updating() })}
+        ${button('cancel-update', t('common.cancel'), { disabled: updating() })}
+        ${updateFailure ? openRelease : nothing}
+      </div>
+    </aside>`;
+  }
+  return updateFailure ? html`<aside class="inline-update">${error}
+    <div class="actions">${button('check-update', t('common.retry'))}${openRelease}</div>
+  </aside>` : nothing;
 }
 const detectionMessage = () => t(actionLoading('refresh') ? 'common.loading' : 'provider.noneDetected');
 function details() {
@@ -156,7 +209,8 @@ function details() {
   return html`${order.length ? repeat(order, p => p, providerCard) : html`<p class="empty">${detectionMessage()}</p>`}
     <footer class="actions">
       ${order.includes('cursor') ? button('recheck', t('native.recheck')) : nothing}
-      ${button('check-update', t('native.checkUpdate'))}
+      ${state.update.downloading || state.update.ready || updateFailure ? nothing
+        : button('check-update', t('native.checkUpdate'), { disabled: updating() })}
     </footer>`;
 }
 function select(key: string, kind: 'language' | 'display' | 'percent' | 'refresh', current: string | number, values: [string | number, string][]) {
@@ -282,6 +336,7 @@ function render() {
     ${iconButton('close', t('native.close'), 'close')}
   </nav></header>${state.panel === 'details' ? updateBanner() : nothing}
   ${keyed(state.panel, html`<div class="scroll">${state.panel === 'details' ? details() : state.panel === 'settings' ? settings() : consent()}</div>`)}
+  ${state.panel === 'details' ? inlineUpdate() : nothing}
   <div class="panel-status"><span class="refresh-status">${refreshing || busy ? spinner() : html`<span class="status-dot"></span>`}${t(refreshing ? 'native.refreshing' : 'refresh.everyMinutes', { minutes: state.settings.refreshMinutes })}</span></div></div>`, root);
   syncProviderSorting();
 }
@@ -388,6 +443,13 @@ async function start() {
       }
       render();
     });
+    if (!bubble) {
+      await listen<Payload['update']>('metra-update', event => {
+        if (!state) return;
+        state.update = event.payload;
+        render();
+      }, { target: 'panel' });
+    }
     await listen<string>('metra-error', event => notify(event.payload));
     state = await invoke<Payload>('get_state');
     const initiallyVisible = await invoke<boolean>('get_view_visible');

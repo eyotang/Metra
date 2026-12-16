@@ -52,7 +52,9 @@ Réglez la langue, l’actualisation et le lancement au démarrage dans les para
 
 Metra recherche les mises à jour au démarrage, puis une fois par jour tant qu’il est actif. Il récupère son manifeste de mise à jour sur Cloudflare à l’adresse `/metra/latest.json`. En cas d’échec, il récupère le même fichier sur GitHub Releases. Si les deux requêtes échouent, Metra réessaie après 5, puis 10, puis 20 minutes et respecte tout délai plus long demandé par le serveur. Si les trois tentatives échouent, la prochaine vérification automatique a lieu 24 heures plus tard.
 
-Un point sur la bulle flottante et une entrée dans le menu de la zone de notification signalent une nouvelle version. Vous pouvez aussi sélectionner **Rechercher des mises à jour** dans le panneau d’utilisation. Si Metra est à jour, un message s’affiche pendant six secondes en bas du panneau. La version installée de Windows x64 peut appliquer les mises à jour signées dans Metra. La version portable de Windows, macOS et Linux ouvrent la page de publication GitHub pour une installation manuelle.
+Les vérifications en arrière-plan se limitent à signaler les nouvelles versions par un point sur la bulle, une entrée dans le menu de la zone de notification et un bandeau. Cliquez sur **Rechercher des mises à jour** dans le panneau d’utilisation pour télécharger aussitôt toute mise à jour disponible. La progression et la vitesse s’affichent au même endroit. Si Metra est à jour, un message s’affiche pendant six secondes en bas du panneau.
+
+Après vérification de la signature, cliquez sur **Redémarrer** pour mettre à jour la version installée sous Windows x64. Sous macOS et Linux x64, choisissez **Ouvrir le paquet** pour ouvrir le DMG ou le DEB dans Téléchargements et terminer l’installation manuellement. Pour la version portable de Windows x64, **Afficher dans le dossier** permet de retrouver le nouvel EXE dans Téléchargements. Cliquez sur **Annuler** pour abandonner la mise à jour. Si aucun paquet signé compatible n’est disponible, Metra ouvre la page de la version sur GitHub.
 
 [Configuration Linux](docs/linux.md) · [Widget Omarchy](integrations/omarchy/README.md)
 
