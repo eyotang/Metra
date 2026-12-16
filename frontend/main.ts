@@ -280,7 +280,8 @@ function render() {
     ${state.panel !== 'details' ? iconButton('details', t('native.details'), 'back') : iconButton('refresh', t('refresh.nowUsage'), 'refresh')}
     ${state.panel !== 'settings' ? iconButton('settings', t('native.settings'), 'settings') : nothing}
     ${iconButton('close', t('native.close'), 'close')}
-  </nav></header>${state.panel === 'details' ? updateBanner() : nothing}<div class="scroll">${keyed(state.panel, state.panel === 'details' ? details() : state.panel === 'settings' ? settings() : consent())}</div>
+  </nav></header>${state.panel === 'details' ? updateBanner() : nothing}
+  ${keyed(state.panel, html`<div class="scroll">${state.panel === 'details' ? details() : state.panel === 'settings' ? settings() : consent()}</div>`)}
   <div class="panel-status"><span class="refresh-status">${refreshing || busy ? spinner() : html`<span class="status-dot"></span>`}${t(refreshing ? 'native.refreshing' : 'refresh.everyMinutes', { minutes: state.settings.refreshMinutes })}</span></div></div>`, root);
   syncProviderSorting();
 }

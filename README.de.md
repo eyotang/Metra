@@ -46,7 +46,7 @@ Wählen Sie unter **Einstellungen → Anbieteranzeige** die Tools aus, die in de
 
 Klicken Sie auf die Blase, um die Nutzung zu sehen. Für genaue Cursor-Daten die **Cursor-Kompatibilität** in den Einstellungen aktivieren und dem Lesen lokaler Zugangsdaten zustimmen.
 
-Ziehen Sie die Blase an die gewünschte Stelle, unter Windows auch auf einen anderen Monitor. Standardmäßig dockt sie am Rand des Monitors an, auf dem Sie sie loslassen. Wenn Sie **Automatisch andocken** ausschalten, bleibt es auch nach einem Neustart deaktiviert.
+Ziehen Sie die Blase an die gewünschte Stelle, unter Windows auch auf einen anderen Monitor. Standardmäßig gleitet sie beim Loslassen zum Rand des aktuellen Monitors und klappt ein. Wenn Sie **Automatisch andocken** ausschalten, bleibt es auch nach einem Neustart deaktiviert.
 
 Sprache, Aktualisierungsintervall und Autostart in den Einstellungen ändern. Das Schließen eines Panels lässt Metra weiterlaufen; über Einstellungen oder Tray-Menü beenden.
 

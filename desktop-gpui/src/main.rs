@@ -86,7 +86,11 @@ struct Dashboard {
 }
 impl Dashboard {
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        runtime::position_panel(page, window, cx);
+        // The bubble may have collapsed since the panel opened. Only consent
+        // uses a different window size and needs to be anchored again.
+        if (self.page == Page::Consent) != (page == Page::Consent) {
+            runtime::position_panel(page, window, cx);
+        }
         self.page = page;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -170,7 +174,7 @@ impl Render for Dashboard {
         let payload = self.service.payload();
         let t = I18n::new(payload.settings.ui_language);
         let details = self.page == Page::Details;
-        let mut actions = div().h_flex().items_center().gap(px(2.));
+        let mut actions = div().h_flex().flex_none().items_center().gap(px(2.));
         if details {
             actions = actions.child(
                 Button::new("refresh")
@@ -218,6 +222,10 @@ impl Render for Dashboard {
                 .tooltip(t.t("native.close"))
                 .on_click(|_, window, _| window.remove_window()),
         );
+        #[cfg(feature = "native-smoke")]
+        let actions = actions.on_children_prepainted(|bounds, _, _| {
+            runtime::PANEL_ACTIONS.set(Some([bounds[bounds.len() - 2], bounds[bounds.len() - 1]]));
+        });
         static APP_ICON: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
             Arc::new(Image::from_bytes(
                 ImageFormat::Png,
@@ -237,6 +245,7 @@ impl Render for Dashboard {
                 .child(
                     div()
                         .h_flex()
+                        .min_w_0()
                         .items_center()
                         .gap(px(9.))
                         .child(
@@ -248,6 +257,7 @@ impl Render for Dashboard {
                         .child(
                             div()
                                 .v_flex()
+                                .min_w_0()
                                 .gap(px(3.))
                                 .child(
                                     div()
@@ -267,13 +277,17 @@ impl Render for Dashboard {
                                                 .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                                         ),
                                 )
-                                .child(div().text_size(px(10.)).text_color(rgb(0xa0adc2)).child(
-                                    t.t(if self.page == Page::Settings {
-                                        "native.settings"
-                                    } else {
-                                        "app.usageSubtitle"
-                                    }),
-                                )),
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(0xa0adc2))
+                                        .child(t.t(if self.page == Page::Settings {
+                                            "native.settings"
+                                        } else {
+                                            "app.usageSubtitle"
+                                        })),
+                                ),
                         ),
                 )
                 .child(actions),
@@ -349,23 +363,22 @@ impl Render for Dashboard {
                         .child(t.t("native.upToDate")),
                 )
             });
+        let panel = div()
+            .v_flex()
+            .size_full()
+            .id("panel")
+            .track_focus(&self.focus)
+            .on_key_down(runtime::panel_key_down)
+            .rounded(px(22.))
+            .overflow_hidden()
+            .text_size(px(12.))
+            .bg(rgb(0x121620))
+            .text_color(rgb(0xe8ecf3))
+            .font(typography::ui_font(t.locale))
+            .child(header)
+            .children(update_banner);
         if self.page == Page::Settings {
-            return div()
-                .v_flex()
-                .size_full()
-                .id("panel")
-                .track_focus(&self.focus)
-                .on_key_down(runtime::panel_key_down)
-                .rounded(px(22.))
-                .border_1()
-                .border_color(rgba(0xffffff20))
-                .overflow_hidden()
-                .text_size(px(12.))
-                .bg(rgb(0x171c27))
-                .text_color(rgb(0xedf0f8))
-                .font(typography::ui_font(t.locale))
-                .child(header)
-                .children(update_banner)
+            return panel
                 .child(
                     content
                         .track_scroll(&self.settings_scroll)
@@ -374,21 +387,7 @@ impl Render for Dashboard {
                 .child(status);
         }
         if self.page == Page::Consent {
-            return div()
-                .v_flex()
-                .size_full()
-                .id("panel")
-                .track_focus(&self.focus)
-                .on_key_down(runtime::panel_key_down)
-                .rounded(px(22.))
-                .overflow_hidden()
-                .text_size(px(12.))
-                .bg(rgb(0x121620))
-                .text_color(rgb(0xe8ecf3))
-                .font(typography::ui_font(t.locale))
-                .child(header)
-                .child(content.child(self.consent(cx)))
-                .child(status);
+            return panel.child(content.child(self.consent(cx))).child(status);
         }
         let order = &payload.settings.bubble_provider_order;
         if order.is_empty() {
@@ -427,22 +426,7 @@ impl Render for Dashboard {
                         })),
                 ),
         );
-        div()
-            .v_flex()
-            .size_full()
-            .id("panel")
-            .track_focus(&self.focus)
-            .on_key_down(runtime::panel_key_down)
-            .rounded(px(22.))
-            .overflow_hidden()
-            .text_size(px(12.))
-            .bg(rgb(0x121620))
-            .text_color(rgb(0xe8ecf3))
-            .font(typography::ui_font(t.locale))
-            .child(header)
-            .children(update_banner)
-            .child(content)
-            .child(status)
+        panel.child(content).child(status)
     }
 }
 fn main() {

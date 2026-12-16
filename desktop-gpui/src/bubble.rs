@@ -1,5 +1,7 @@
 use super::*;
+use metra_lib::geometry::{DOCK_DURATION, dock_progress, interpolate_position};
 use metra_lib::status_bar::{StatusEntry, entries};
+use std::time::Instant;
 
 #[cfg(feature = "native-smoke")]
 pub(super) static LAST_RENDERED_USAGE: std::sync::atomic::AtomicU8 =
@@ -10,6 +12,17 @@ enum BubblePress {
     Resized,
 }
 
+/// Keep the native surface full-sized during the slide. Only the painted
+/// capsule narrows until the final frame, avoiding repeated native resizes.
+struct DockMotion {
+    started: Instant,
+    start: (i32, i32),
+    last: (i32, i32),
+    expanded: (i32, i32),
+    compact: (i32, i32),
+    after_hover: bool,
+}
+
 pub(super) struct Bubble {
     entries: Vec<StatusEntry>,
     _subscription: Subscription,
@@ -17,6 +30,7 @@ pub(super) struct Bubble {
     dragging: bool,
     service: Arc<RefreshService>,
     peek: bool,
+    docking: Option<DockMotion>,
     focus: FocusHandle,
     snap: bool,
     percent_mode: metra_lib::settings::BubblePercentMode,
@@ -56,6 +70,7 @@ impl Bubble {
             dragging: false,
             service: dashboard.read(cx).service.clone(),
             peek: false,
+            docking: None,
             focus: cx.focus_handle(),
             snap: data.settings.bubble_snap_enabled,
             percent_mode: data.settings.bubble_percent_mode,
@@ -82,8 +97,11 @@ impl Bubble {
                 ));
             let (x, y) = work.clamp(x, y, 56. * scale, 56. * scale);
             native_window::move_to(window, x, y)?;
-            view.dock(view.snap, true, window, cx)?;
-            if !view.snap {
+            if view.snap {
+                // Startup and background position migration have no visible transition.
+                let (x, y, _) = work.dock(x.into(), y.into(), scale, true);
+                view.set_bounds(true, (x, y), window, cx)?;
+            } else {
                 view.persist(window, cx);
             }
             Ok::<_, String>(())
@@ -100,7 +118,7 @@ impl Bubble {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.dragging {
+        if self.dragging || peek == self.peek {
             return Ok(());
         }
         let (work, scale) = native_window::work_area(window, cx)?;
@@ -114,12 +132,39 @@ impl Bubble {
             if !force && !near {
                 return Ok(());
             }
-        } else if !self.peek {
+        }
+        let (tx, ty, _) = work.dock(x.into(), y.into(), scale, peek);
+        if peek && !cx.reduce_motion() {
+            let (ex, ey, _) = work.dock(x.into(), y.into(), scale, false);
+            self.docking = Some(DockMotion {
+                started: Instant::now(),
+                start: (x, y),
+                last: (x, y),
+                expanded: (ex, ey),
+                compact: (tx, ty),
+                after_hover: !force,
+            });
+            self.peek = true;
+            cx.notify();
             return Ok(());
         }
-        let (x, y, _) = work.dock(x as f64, y as f64, scale, peek);
-        window.resize(size(px(if peek { 32. } else { 56. }), px(56.)));
-        native_window::move_to(window, x, y)?;
+        self.set_bounds(peek, (tx, ty), window, cx)
+    }
+
+    fn set_bounds(
+        &mut self,
+        peek: bool,
+        (x, y): (i32, i32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.docking = None;
+        native_window::set_bubble_bounds(
+            window,
+            x,
+            y,
+            size(px(if peek { 32. } else { 56. }), px(56.)),
+        )?;
         self.peek = peek;
         if self.pointer.is_some() {
             // The press used coordinates relative to the previous window origin.
@@ -128,6 +173,40 @@ impl Bubble {
         self.persist(window, cx);
         cx.notify();
         Ok(())
+    }
+
+    fn dock_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (f32, bool) {
+        let Some(motion) = self.docking.as_mut() else {
+            return (if self.peek { 1. } else { 0. }, false);
+        };
+        // The animated hitbox can shrink under a stationary pointer. X11 and
+        // Windows also expose re-entry into the still-expanded native window.
+        if motion.after_hover
+            && cfg!(any(target_os = "linux", windows))
+            && window.is_window_hovered()
+        {
+            self.docking = None;
+            self.peek = false;
+            return (0., false);
+        }
+        let elapsed = motion.started.elapsed();
+        if elapsed >= DOCK_DURATION || cx.reduce_motion() {
+            let target = motion.compact;
+            if let Err(error) = self.set_bounds(true, target, window, cx) {
+                eprintln!("{error}");
+            }
+            return (1., false);
+        }
+        let progress = dock_progress(elapsed);
+        let position = interpolate_position(motion.start, motion.expanded, progress);
+        if motion.last != position {
+            if let Err(error) = native_window::move_to(window, position.0, position.1) {
+                eprintln!("{error}");
+            }
+            motion.last = position;
+        }
+        window.request_animation_frame();
+        (progress as f32, motion.compact.0 > motion.expanded.0)
     }
     fn persist(&self, window: &Window, cx: &mut Context<Self>) {
         let result = (|| {
@@ -202,6 +281,8 @@ impl Render for Bubble {
                 eprintln!("{error}");
             }
         }
+        let (collapse, align_right) = self.dock_frame(window, cx);
+        let expanded = 1. - collapse;
         let t = I18n {
             locale: self.locale,
         };
@@ -266,6 +347,9 @@ impl Render for Bubble {
             .justify_center()
             .gap_0()
             .size_full()
+            .when(self.docking.is_some(), |view| {
+                view.w(px(32. + 24. * expanded))
+            })
             .rounded_full()
             .p(px(3.))
             .cursor_pointer()
@@ -364,7 +448,7 @@ impl Render for Bubble {
             .font_weight(typography::BADGE_WEIGHT)
             .line_height(relative(1.))
             .gap(px(1.))
-            .px(px(if self.peek { 0.5 } else { 3.5 }));
+            .px(px(0.5 + 3. * expanded));
         #[cfg(feature = "native-smoke")]
         LAST_RENDERED_USAGE.store(
             self.entries
@@ -386,7 +470,7 @@ impl Render for Bubble {
                 u32::from_str_radix(entry.color.trim_start_matches('#'), 16).unwrap_or(0x9c83ff);
             let value_color = quota_color(entry.value, self.percent_mode, accent);
             // Keep all four glyphs of 100% visible beside a full-width badge.
-            let value_size = match (self.peek, entry.value) {
+            let value_size = match (collapse > 0.5, entry.value) {
                 _ if compact => 8.5,
                 (true, Some(100)) => 8.5,
                 (false, Some(100)) if cfg!(windows) => 9.,
@@ -398,18 +482,19 @@ impl Render for Bubble {
                     .items_center()
                     .h(px(if compact { 10. } else { 12. }))
                     .w_full()
-                    .gap(px(2.))
+                    .gap(px(2. * expanded))
                     .when(self.peek, |row| row.justify_center())
                     .when(!self.peek, |row| row.justify_between())
                     .when(entry.stale, |row| row.opacity(0.55))
-                    .when(!self.peek, |row| {
+                    .when(expanded > 0., |row| {
                         row.child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .min_w(px(12.))
-                                .max_w(px(15.))
+                                .min_w(px(12. * expanded))
+                                .max_w(px(15. * expanded))
+                                .opacity(expanded)
                                 .h(px(10.))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -435,7 +520,7 @@ impl Render for Bubble {
                     ),
             );
         }
-        content
+        let content = content
             .child(rows)
             .when(self.update_version.is_some(), |view| {
                 view.child(
@@ -455,7 +540,12 @@ impl Render for Bubble {
                                 .bg(rgb(0xffcd67)),
                         ),
                 )
-            })
+            });
+        div()
+            .flex()
+            .size_full()
+            .when(align_right, |view| view.justify_end())
+            .child(content)
     }
 }
 pub(super) fn open(cx: &mut App) -> Result<AnyWindowHandle, String> {
@@ -478,6 +568,9 @@ fn open_with_visibility(cx: &mut App, show: bool) -> Result<AnyWindowHandle, Str
             titlebar: None,
             focus: false,
             show,
+            // The bubble is normally unfocused. Render at display cadence only
+            // while there is frame demand, retaining power and thermal limits.
+            inactive_frame_interval: None,
             kind: WindowKind::PopUp,
             is_resizable: false,
             is_minimizable: false,

@@ -212,7 +212,7 @@
   "menu.used": "사용량",
   "menu.remaining": "잔여량",
   "menu.autoSnap": "자동 도킹",
-  "menu.autoSnapHint": "놓으면 화면 가장자리에 도킹하고 즉시 반쯤 숨김",
+  "menu.autoSnapHint": "놓으면 화면 가장자리로 미끄러지며 접힘",
   "menu.autostart": "시작 시 실행",
   "menu.cursorCompat": "Cursor 개인 호환 모드",
   "menu.cursorCompatHint": "로컬 토큰을 읽고 Cursor에만 연결",

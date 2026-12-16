@@ -212,7 +212,7 @@
   "menu.used": "Verbraucht",
   "menu.remaining": "Verbleibend",
   "menu.autoSnap": "Automatisch andocken",
-  "menu.autoSnapHint": "Beim Loslassen sofort andocken und einklappen",
+  "menu.autoSnapHint": "Beim Loslassen zum Rand gleiten und einklappen",
   "menu.autostart": "Beim Systemstart öffnen",
   "menu.cursorCompat": "Cursor-Kompatibilität",
   "menu.cursorCompatHint": "Lokales Token · Nur Cursor",

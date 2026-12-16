@@ -1,4 +1,5 @@
 use super::*;
+use metra_lib::geometry::{PANEL_HEIGHT, PANEL_WIDTH};
 use notify::Watcher;
 use std::{
     fs::{File, OpenOptions},
@@ -81,24 +82,22 @@ pub(super) fn toggle_panel(cx: &mut App) {
 
 pub(super) fn open_panel(page: Page, cx: &mut App) {
     let dashboard = cx.global::<Runtime>().dashboard.clone();
-    dashboard.update(cx, |view, cx| {
-        view.page = page;
-        cx.notify();
-    });
     if let Some(panel) = cx.global::<Runtime>().panel {
         if panel
             .update(cx, |_, window, cx| {
-                position_panel(page, window, cx);
                 window.activate_window();
-                let focus = dashboard.read(cx).focus.clone();
-                window.focus(&focus, cx);
+                dashboard.update(cx, |view, cx| view.navigate(page, window, cx));
             })
             .is_ok()
         {
             return;
         }
     }
-    let bounds = Bounds::centered(None, size(px(420.), px(680.)), cx);
+    let bounds = Bounds::centered(
+        None,
+        size(px(PANEL_WIDTH as f32), px(PANEL_HEIGHT as f32)),
+        cx,
+    );
     match open_overlay(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -112,6 +111,7 @@ pub(super) fn open_panel(page: Page, cx: &mut App) {
         move |window, cx| {
             position_panel(page, window, cx);
             dashboard.update(cx, |view, cx| {
+                view.page = page;
                 window.focus(&view.focus, cx);
                 view.panel_activation =
                     Some(cx.observe_window_activation(window, |_, window, cx| {
@@ -163,18 +163,18 @@ pub(super) fn position_panel(page: Page, window: &mut Window, cx: &mut App) {
             work = area;
             scale = factor;
         }
-        let width = if page == Page::Settings { 340. } else { 360. };
-        let height: f64 = if page == Page::Consent { 300. } else { 560. };
-        let height = height.min(work.height / scale - 16.).max(160.);
+        let (width, height) = work.panel_size(scale, page == Page::Consent);
         let panel_size = size(px(width as f32), px(height as f32));
         let (mut x, mut y) = (
             work.x + work.width - (width + 12.) * scale,
             work.y + 12. * scale,
         );
         if let Some((bx, by)) = anchor {
-            x = bx as f64 - (width + 8.) * scale;
+            // Reserve the full bubble even when the pointer clicks mid-expansion.
+            let left = (bx as f64).min(work.x + work.width - 56. * scale);
+            x = left - (width + 8.) * scale;
             if x < work.x {
-                x = bx as f64 + 64. * scale;
+                x = left + 64. * scale;
             }
             y = by as f64;
         } else if let Some(position) = tray_position {
@@ -622,13 +622,38 @@ mod tests {
 }
 
 #[cfg(feature = "native-smoke")]
+thread_local! {
+    pub(super) static PANEL_ACTIONS: std::cell::Cell<Option<[Bounds<Pixels>; 2]>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "native-smoke")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelLayout {
+    origin: (i32, i32),
+    size: gpui_kit::Size<Pixels>,
+    actions: [Bounds<Pixels>; 2],
+}
+
+#[cfg(feature = "native-smoke")]
+fn smoke_panel_layout(window: &Window) -> PanelLayout {
+    PanelLayout {
+        origin: native_window::position(window).unwrap(),
+        size: window.bounds().size,
+        actions: PANEL_ACTIONS
+            .take()
+            .expect("panel navigation and close buttons"),
+    }
+}
+
+#[cfg(feature = "native-smoke")]
 fn smoke(cx: &mut App) {
     typography::verify_fonts(cx);
     let config = std::env::var_os("METRA_CONFIG_DIR")
         .expect("Native smoke requires isolated METRA_CONFIG_DIR");
     cx.spawn(async move |cx| {
         use metra_lib::{model::Provider::{Agy, Claude, Codex, Cursor}, settings::{DisplayMode,UiLanguage},settings_change::Change};
-        for phase in 0..29 {
+        let mut details_layout = None;
+        for phase in 0..30 {
             cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
             cx.update(|cx| {
                 let dashboard=cx.global::<Runtime>().dashboard.clone();
@@ -839,42 +864,58 @@ fn smoke(cx: &mut App) {
                             cx.notify();
                         });
                     },
-                    21=>assert_eq!(usage::RENDERED_REFRESHING.get(), [false; 4]),
+                    21=>{
+                        assert_eq!(usage::RENDERED_REFRESHING.get(), [false; 4]);
+                        cx.global::<Runtime>().panel.unwrap().update(cx, |_,window,cx| {
+                            let layout = smoke_panel_layout(window);
+                            details_layout = Some(layout);
+                            smoke_click_at(window, cx, layout.actions[0].center(), MouseButton::Left);
+                        }).unwrap();
+                    },
                     22=>{
+                        assert!(dashboard.read(cx).page == Page::Settings);
+                        cx.global::<Runtime>().panel.unwrap().update(cx, |_,window,cx| {
+                            let layout = smoke_panel_layout(window);
+                            assert_eq!(Some(layout), details_layout, "Settings must preserve the window and header button bounds");
+                            smoke_click_at(window, cx, layout.actions[0].center(), MouseButton::Left);
+                        }).unwrap();
+                    },
+                    23=>{
                         assert!(dashboard.read(cx).page == Page::Details);
                         assert!(cx.global::<Runtime>().panel.is_some());
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_,window,cx| {
+                            assert_eq!(Some(smoke_panel_layout(window)), details_layout, "Back must return to the same panel bounds");
                             smoke_key(window, cx, "escape");
                         }).unwrap();
                         assert!(cx.global::<Runtime>().panel.is_none(), "Escape must close the panel");
                         dashboard.read(cx).settings_scroll.set_offset(point(px(0.), px(0.)));
                         open_panel(Page::Settings, cx);
                     },
-                    23 => {
+                    24 => {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| {
                             smoke_click_at(window, cx, preferences::smoke::language_trigger(), MouseButton::Left);
                         }).unwrap();
                     },
-                    24 => {
+                    25 => {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| smoke_key(window, cx, "escape")).unwrap();
                         assert!(cx.global::<Runtime>().panel.is_some(), "Escape must close the language dropdown before the settings panel");
                         assert_eq!(dashboard.read(cx).service.store.load().ui_language, UiLanguage::Ja);
                     },
-                    25 => {
+                    26 => {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| smoke_key(window, cx, "down")).unwrap();
                     },
-                    26 => {
+                    27 => {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| {
                             smoke_key(window, cx, "up");
                             smoke_key(window, cx, "enter");
                         }).unwrap();
                     },
-                    27 => {
+                    28 => {
                         preferences::smoke::VISIBILITY.set(None);
                         dashboard.read(cx).settings_scroll.scroll_to_bottom();
                         cx.global::<Runtime>().panel.unwrap().update(cx, |_, window, _| window.refresh()).unwrap();

@@ -370,24 +370,65 @@ pub(super) fn position(window: &Window) -> Result<(i32, i32), String> {
     }
     Err("Positioned overlays require a supported native window (X11/XWayland on Linux)".into())
 }
+pub(super) fn set_bubble_bounds(
+    window: &mut Window,
+    x: i32,
+    y: i32,
+    size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        // Separate resize and move requests can briefly expose a gap on the right.
+        let size = size.to_device_pixels(window.scale_factor());
+        configure_x11(
+            window,
+            x,
+            y,
+            Some((size.width.0 as u32, size.height.0 as u32)),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        window.resize(size);
+        move_to(window, x, y)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn configure_x11(window: &Window, x: i32, y: i32, size: Option<(u32, u32)>) -> Result<(), String> {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt},
+    };
+    let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window)
+        .map_err(|e| e.to_string())?
+        .as_raw()
+    else {
+        return Err("Positioned overlays require X11/XWayland on Linux".into());
+    };
+    let mut bounds = ConfigureWindowAux::new().x(x).y(y);
+    if let Some((width, height)) = size {
+        bounds = bounds.width(width).height(height);
+    }
+    let (connection, _) = x11rb::connect(None).map_err(|e| e.to_string())?;
+    connection
+        .configure_window(handle.window.get(), &bounds)
+        .map_err(|e| e.to_string())?
+        .check()
+        .map_err(|e| e.to_string())?;
+    connection.flush().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn move_to(window: &Window, x: i32, y: i32) -> Result<(), String> {
+    configure_x11(window, x, y, None)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(super) fn move_to(window: &Window, x: i32, y: i32) -> Result<(), String> {
     let handle = HasWindowHandle::window_handle(window)
         .map_err(|e| e.to_string())?
         .as_raw();
-    #[cfg(target_os = "linux")]
-    if let RawWindowHandle::Xcb(handle) = handle {
-        use x11rb::{
-            connection::Connection,
-            protocol::xproto::{ConfigureWindowAux, ConnectionExt},
-        };
-        let (connection, _) = x11rb::connect(None).map_err(|e| e.to_string())?;
-        connection
-            .configure_window(handle.window.get(), &ConfigureWindowAux::new().x(x).y(y))
-            .map_err(|e| e.to_string())?
-            .check()
-            .map_err(|e| e.to_string())?;
-        return connection.flush().map_err(|e| e.to_string());
-    }
     #[cfg(windows)]
     if let RawWindowHandle::Win32(handle) = handle {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;

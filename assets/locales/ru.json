@@ -212,7 +212,7 @@
   "menu.used": "Использовано",
   "menu.remaining": "Осталось",
   "menu.autoSnap": "Автозакрепление",
-  "menu.autoSnapHint": "Закрепить и свернуть при отпускании",
+  "menu.autoSnapHint": "Отпустите — виджет скользнёт к краю и свернётся",
   "menu.autostart": "Запуск при входе",
   "menu.cursorCompat": "Совместимость Cursor",
   "menu.cursorCompatHint": "Локальный токен · Только Cursor",

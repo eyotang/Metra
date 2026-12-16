@@ -1,4 +1,21 @@
 //! Overlay geometry in physical pixels. Window dimensions remain logical at the API boundary.
+use std::time::Duration;
+
+pub const PANEL_WIDTH: f64 = 360.;
+pub const PANEL_HEIGHT: f64 = 560.;
+pub const DOCK_DURATION: Duration = Duration::from_millis(160);
+
+/// A short ease-out, independent of refresh rate or missed frames.
+pub fn dock_progress(elapsed: Duration) -> f64 {
+    let t = (elapsed.as_secs_f64() / DOCK_DURATION.as_secs_f64()).min(1.);
+    1. - (1. - t).powi(3)
+}
+
+pub fn interpolate_position(start: (i32, i32), end: (i32, i32), progress: f64) -> (i32, i32) {
+    let lerp = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * progress).round() as i32;
+    (lerp(start.0, end.0), lerp(start.1, end.1))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WorkArea {
     pub x: f64,
@@ -7,6 +24,14 @@ pub struct WorkArea {
     pub height: f64,
 }
 impl WorkArea {
+    pub fn panel_size(self, scale: f64, consent: bool) -> (f64, f64) {
+        let height = if consent { 300. } else { PANEL_HEIGHT };
+        (
+            (self.width / scale - 16.).clamp(280., PANEL_WIDTH),
+            (self.height / scale - 16.).clamp(160., height),
+        )
+    }
+
     pub fn contains(self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
@@ -39,6 +64,45 @@ impl WorkArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_dimensions_match_across_pages_and_fit_scaled_displays() {
+        let work = WorkArea {
+            x: -1920.,
+            y: 30.,
+            width: 1920.,
+            height: 1080.,
+        };
+        assert_eq!(work.panel_size(1.5, false), (360., 560.));
+        assert_eq!(work.panel_size(1.5, true), (360., 300.));
+        let small = WorkArea {
+            width: 640.,
+            height: 980.,
+            ..work
+        };
+        assert_eq!(small.panel_size(2., false), (304., 474.));
+    }
+
+    #[test]
+    fn docking_eases_to_either_edge_and_stops_at_the_target() {
+        let start = (-1300, 120);
+        let halfway = dock_progress(DOCK_DURATION / 2);
+        assert!(halfway > 0.5 && halfway < 1.);
+        for end in [(-1920, 120), (-84, 120), start] {
+            assert_eq!(
+                interpolate_position(start, end, dock_progress(Duration::ZERO)),
+                start
+            );
+            let middle = interpolate_position(start, end, halfway);
+            assert_eq!(middle.1, start.1);
+            assert!(middle.0.abs_diff(end.0) <= start.0.abs_diff(end.0) / 2);
+            for elapsed in [DOCK_DURATION, DOCK_DURATION * 3] {
+                assert_eq!(
+                    interpolate_position(start, end, dock_progress(elapsed)),
+                    end
+                );
+            }
+        }
+    }
     #[test]
     fn capsule_stays_inside_negative_origin_monitor_at_high_dpi() {
         let work = WorkArea {

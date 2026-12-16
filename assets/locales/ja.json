@@ -212,7 +212,7 @@
   "menu.used": "使用済み",
   "menu.remaining": "残り",
   "menu.autoSnap": "自動吸着",
-  "menu.autoSnapHint": "離すと画面端に吸着し、すぐに半分隠れます",
+  "menu.autoSnapHint": "離すと画面端に滑って収納されます",
   "menu.autostart": "起動時に自動実行",
   "menu.cursorCompat": "Cursor 個人互換モード",
   "menu.cursorCompatHint": "ローカルトークンを読み取り、Cursor にのみ接続します",
