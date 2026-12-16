@@ -87,6 +87,8 @@ ShellRoot {
         if (widget.implicitWidth !== originalWidth) { console.error("METRA_UI_FAIL: empty bar width changed"); return }
         fixtureBackend.payload = { snapshot: fixtureBackend.payload.snapshot, settings: { bubbleProviderOrder: ["agy"] } }
         if (widget.providers.length !== 1 || widget.headline !== "G 50%") { console.error("METRA_UI_FAIL: newly signed-in provider"); return }
+        fixtureBackend.payload = { snapshot: fixtureBackend.payload.snapshot, settings: { bubbleProviderOrder: ["agy", "codex"], bubbleVisibleProviders: ["codex"] } }
+        if (widget.providers.length !== 1 || widget.headline !== "X 50%" || widget.detailProviders.length !== 2) { console.error("METRA_UI_FAIL: display preferences"); return }
         widget.close()
         console.log("METRA_UI_PASS")
         stop()

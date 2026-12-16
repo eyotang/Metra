@@ -170,9 +170,7 @@ fn change_settings(app: &AppHandle, change: Change) -> Result<()> {
     if let Change::Autostart(enabled) = change {
         platform::set_autostart(enabled)?;
     }
-    let saved = state
-        .service
-        .update_settings(|settings| change.apply(settings));
+    let saved = state.service.apply_change(&change);
     if let Err(error) = saved {
         if matches!(change, Change::Autostart(_)) {
             let _ = platform::set_autostart(previous.autostart);

@@ -39,6 +39,7 @@ pub fn entries(snapshot: &DashboardSnapshot, settings: &AppSettings) -> Vec<Stat
     settings
         .bubble_provider_order
         .iter()
+        .filter(|id| settings.bubble_visible_providers.contains(id))
         .filter(|&&id| snapshot.get(id).status == crate::model::ProviderStatus::Available)
         .map(|&provider| {
             let data = snapshot.get(provider);
@@ -154,6 +155,7 @@ mod tests {
     fn cursor_settings() -> AppSettings {
         AppSettings {
             bubble_provider_order: vec![Provider::Cursor],
+            bubble_visible_providers: vec![Provider::Cursor],
             ..Default::default()
         }
     }
@@ -187,15 +189,16 @@ mod tests {
     }
 
     #[test]
-    fn used_respects_detection_order_labels_and_stale_data() {
+    fn used_respects_visibility_detection_order_labels_and_stale_data() {
         let settings = AppSettings {
             bubble_percent_mode: BubblePercentMode::Used,
             bubble_provider_order: vec![Provider::Claude, Provider::Codex, Provider::Cursor],
-            bubble_visible_providers: vec![Provider::Claude],
+            bubble_visible_providers: vec![Provider::Codex, Provider::Cursor],
             cursor_bubble_label: "CU".into(),
             ..AppSettings::default()
         };
         let mut snapshot = snapshot();
+        snapshot.claude.status = ProviderStatus::Available;
         snapshot.cursor.stale = true;
         assert_eq!(
             entries(&snapshot, &settings)
@@ -203,6 +206,14 @@ mod tests {
                 .map(StatusEntry::headline)
                 .collect::<Vec<_>>(),
             vec!["CU 80% ·"]
+        );
+        snapshot.codex.status = ProviderStatus::Available;
+        assert_eq!(
+            entries(&snapshot, &settings)
+                .iter()
+                .map(|entry| entry.provider)
+                .collect::<Vec<_>>(),
+            [Provider::Codex, Provider::Cursor]
         );
     }
 

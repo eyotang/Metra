@@ -26,6 +26,7 @@ BarWidget {
     function refresh() {}
   }
   readonly property var providers: Model.providers(root.backend.payload)
+  readonly property var detailProviders: Model.providers(root.backend.payload, true)
   property string selectedProviderId: ""
   readonly property int providerIndex: Math.max(0, providers.findIndex(function(p) { return p.provider === root.selectedProviderId }))
   readonly property string headline: providers.length || backend.refreshing ? Model.headline(providers[providerIndex]) : "AI —"
@@ -175,7 +176,7 @@ BarWidget {
             }
             Text {
               text: root.backend.refreshing ? "正在更新用量…"
-                : root.providers.length || !root.backend.connected ? "剩余额度" : "未检测到已登录的工具"
+                : root.detailProviders.length || !root.backend.connected ? "剩余额度" : "未检测到已登录的工具"
               color: root.dim
               font.family: root.family
               font.pixelSize: Style.font.caption
@@ -203,7 +204,7 @@ BarWidget {
         }
 
         Repeater {
-          model: root.providers
+          model: root.detailProviders
           Column {
             id: providerCard
             required property var modelData

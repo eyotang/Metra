@@ -490,6 +490,8 @@ wa-button.icon-button::part(button) { width:30px; min-height:30px; padding:0; }
 .setting wa-switch::part(label) { order:-1; margin:0; }
 .setting wa-switch::part(control) { flex-shrink:0; }
 .setting wa-switch small { display:block; }
+.provider-config-title wa-checkbox { display:flex; margin-inline-start:auto; }
+.provider-config-title wa-checkbox::part(label) { margin:0; }
 .label-input { width:49px; flex:none; }
 .label-input::part(input) { text-align:center; color:var(--accent); padding-inline:5px; }
 .color-trigger { flex:1; min-width:0; }

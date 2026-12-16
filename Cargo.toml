@@ -1,6 +1,6 @@
 [package]
 name = "metra"
-version = "0.6.11"
+version = "0.6.12"
 description = "Cursor, Codex, Claude Code and Antigravity usage monitor with a native GPUI desktop"
 authors = ["eyotang"]
 edition = "2024"

@@ -42,10 +42,11 @@ sign-in have a **Sign in** button next to their name. Complete sign-in in the
 window that opens. Metra checks again automatically. **Rescan tools** runs
 another check on demand.
 
-Only tools with a signed-in account appear in the dashboard, bubble and status
-bar. Metra adds each provider once and retains its order, label and color across
-sign-outs and reinstalls. Reading precise Cursor usage still requires explicit
-consent.
+The dashboard shows every signed-in tool. The checkboxes in **Settings →
+Provider display** control which tools appear in the bubble and status bar.
+Hidden tools continue to refresh. Metra adds each provider once and retains
+its visibility, order, label and color across sign-outs and reinstalls.
+Reading precise Cursor usage still requires explicit consent.
 
 Auto-dock is on by default. Turning it off in Settings keeps it off across
 restarts.

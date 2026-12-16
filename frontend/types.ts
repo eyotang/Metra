@@ -3,7 +3,7 @@ export interface Settings {
   displayMode: 'bubble' | 'statusBar'; refreshMinutes: number; autostart: boolean;
   cursorCompatEnabled: boolean; bubbleSnapEnabled: boolean; bubblePercentMode: 'used' | 'remaining';
   uiLanguage: 'system' | 'zh-CN' | 'en' | 'ja' | 'ko' | 'fr' | 'de' | 'ru';
-  bubbleProviderOrder: Provider[];
+  bubbleProviderOrder: Provider[]; bubbleVisibleProviders: Provider[];
   cursorBubbleLabel: string; codexBubbleLabel: string; claudeBubbleLabel: string; agyBubbleLabel: string;
   cursorBubbleColor: string; codexBubbleColor: string; claudeBubbleColor: string; agyBubbleColor: string;
 }
@@ -29,6 +29,7 @@ export type Change =
   | { kind: 'refresh'; value: number }
   | { kind: 'language'; value: Settings['uiLanguage'] }
   | { kind: 'snap' | 'autostart' | 'compat'; value: boolean }
+  | { kind: 'visible'; value: { provider: Provider; visible: boolean } }
   | { kind: 'label'; value: { provider: Provider; label: string } }
   | { kind: 'color'; value: { provider: Provider; color: string } }
   | { kind: 'order'; value: Provider[] };

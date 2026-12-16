@@ -9,6 +9,7 @@ import { keyed } from 'lit/directives/keyed.js';
 import type WaInput from '@awesome.me/webawesome/dist/components/input/input.js';
 import type WaSelect from '@awesome.me/webawesome/dist/components/select/select.js';
 import type WaSwitch from '@awesome.me/webawesome/dist/components/switch/switch.js';
+import type WaCheckbox from '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import type { Change, Payload, Provider, Settings } from './types';
 import appIcon from '../assets/icons/icon.svg?url';
 import './style.css';
@@ -204,6 +205,12 @@ function providerControls() {
               if (to >= 0 && to < order.length) { [order[from], order[to]] = [order[to], order[from]]; saveProviderOrder(order, p); }
             }}>${icon('grip')}</wa-button>` : nothing}
           <strong>${names[p]}</strong>
+          <wa-checkbox size="s" data-provider-visible=${p}
+            .checked=${live(state.settings.bubbleVisibleProviders.includes(p))} ?disabled=${busy}
+            @change=${(event: Event) => {
+              const visible = (event.currentTarget as WaCheckbox).checked;
+              void run(() => change({ kind: 'visible', value: { provider: p, visible } }));
+            }}><span class="sr-only">${t('config.providerVisible', { provider: names[p] })}</span></wa-checkbox>
         </div>
         <div class="provider-config-fields"><wa-input class="label-input" size="s" data-provider-label=${p}
           label=${t('config.bubbleLabel', { provider: names[p] })} .value=${live(drafts.get(p) ?? label(p))} maxlength="6" ?disabled=${busy}
@@ -241,8 +248,10 @@ function consent() {
   return html`<section class="consent"><h2>${t('consent.cursorTitle')}</h2><p>${t('consent.cursorReadOnly')}</p><p>${t('consent.cursorMemoryOnly')}</p>
     <div class="actions">${button('details', t('common.cancel'))}${button('enable-compat', t('consent.enable'), { variant: 'brand' })}</div></section>`;
 }
+const emptyBubbleMessage = () => state.settings.bubbleProviderOrder.length && !state.snapshot.refreshing
+  ? t('app.usageSubtitle') : detectionMessage();
 function renderBubble() {
-  const usage = state.entries.map(e => `${e.label} ${e.value == null ? '—' : `${e.value}%`}`).join(t('bubble.usageSeparator')) || detectionMessage();
+  const usage = state.entries.map(e => `${e.label} ${e.value == null ? '—' : `${e.value}%`}`).join(t('bubble.usageSeparator')) || emptyBubbleMessage();
   return html`<button type="button" id="bubble" class=${`bubble ${state.peek ? 'peek' : ''}`}
     aria-label=${t('bubble.ariaLabel', { usage, dragHint: t(state.settings.bubbleSnapEnabled ? 'bubble.snapHint' : 'bubble.freeHint') })}
     title=${usage} @click=${() => {
@@ -257,7 +266,7 @@ function render() {
   // Native visibility is authoritative: an unfocused overlay webview can report hidden.
   if (!state || !visible || orderDrag) return;
   if (bubble) {
-    const key = JSON.stringify([state.entries, state.peek, state.locale, !state.entries.length && detectionMessage(),
+    const key = JSON.stringify([state.entries, state.peek, state.locale, !state.entries.length && emptyBubbleMessage(),
       state.settings.bubblePercentMode, state.settings.bubbleSnapEnabled,
       t('bubble.usageSeparator'), t('bubble.ariaLabel'), t('bubble.snapHint'), t('bubble.freeHint')]);
     if (key === bubbleRenderKey) return;
@@ -319,7 +328,7 @@ function syncProviderSorting() {
       const preview = Sortable.ghost;
       if (preview) { preview.inert = true; preview.setAttribute('aria-hidden', 'true'); }
       const header = preview?.querySelector('.provider-config-title');
-      if (preview && header) preview.replaceChildren(header);
+      if (preview && header) { header.querySelector('wa-checkbox')?.remove(); preview.replaceChildren(header); }
     },
     onUnchoose: () => { if (orderDrag && !orderDrag.started) finishProviderDrag(); },
     onEnd: finishProviderDrag,

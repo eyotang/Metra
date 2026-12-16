@@ -65,6 +65,10 @@ function usage(executable) {
   const view = { ...saved };
   if (scanning) {
     view.bubbleProviderOrder = [];
+    if (Object.hasOwn(result.settings, 'bubbleVisibilityVersion')) {
+      view.bubbleVisibleProviders = [];
+      view.bubbleVisibilityVersion = 1;
+    }
     view.agyBubbleLabel = 'G';
     view.agyBubbleColor = '#7698ee';
   } else {

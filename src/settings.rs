@@ -120,9 +120,11 @@ pub struct AppSettings {
     pub bubble_position_version: u8,
     /// All previously imported tools, including ones that are temporarily absent.
     pub bubble_provider_order: Vec<Provider>,
-    /// Round-trip old profiles for downgrade compatibility. Discovery ignores this field.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Display choices for imported tools, including ones that are temporarily absent.
     pub bubble_visible_providers: Vec<Provider>,
+    /// Before v1, only Cursor, Codex and Claude could be hidden.
+    #[serde(default)]
+    pub bubble_visibility_version: u8,
     pub cursor_bubble_label: String,
     pub codex_bubble_label: String,
     pub claude_bubble_label: String,
@@ -147,6 +149,7 @@ impl Default for AppSettings {
             bubble_position_version: 0,
             bubble_provider_order: Vec::new(),
             bubble_visible_providers: Vec::new(),
+            bubble_visibility_version: 1,
             cursor_bubble_label: "C".into(),
             codex_bubble_label: "X".into(),
             claude_bubble_label: "A".into(),
@@ -227,17 +230,50 @@ impl AppSettings {
         for &provider in providers {
             if !self.bubble_provider_order.contains(&provider) {
                 self.bubble_provider_order.push(provider);
+                if !self.bubble_visible_providers.contains(&provider) {
+                    self.bubble_visible_providers.push(provider);
+                }
             }
         }
         self.bubble_provider_order.len() != previous
+    }
+
+    /// Filter only the view. A sign-out must never erase an imported tool's choices.
+    pub fn retain_active(&mut self, active: &[Provider]) {
+        self.import_providers(active);
+        self.bubble_provider_order.retain(|id| active.contains(id));
+        self.bubble_visible_providers
+            .retain(|id| active.contains(id));
     }
 
     pub fn normalized(mut self) -> Self {
         if !REFRESH_INTERVALS.contains(&self.refresh_minutes) {
             self.refresh_minutes = 5;
         }
-        let order = std::mem::take(&mut self.bubble_provider_order);
-        self.import_providers(&order);
+        for list in [
+            &mut self.bubble_provider_order,
+            &mut self.bubble_visible_providers,
+        ] {
+            let mut seen = Vec::new();
+            for id in list.iter().copied() {
+                if !seen.contains(&id) {
+                    seen.push(id);
+                }
+            }
+            *list = seen;
+        }
+        if self.bubble_visible_providers.is_empty() {
+            // v0.6.11 omitted this field for new profiles.
+            self.bubble_visible_providers
+                .clone_from(&self.bubble_provider_order);
+        } else if self.bubble_visibility_version == 0
+            && self.bubble_provider_order.contains(&Provider::Agy)
+            && !self.bubble_visible_providers.contains(&Provider::Agy)
+        {
+            // v0.6.11 could import agy without extending an older visibility list.
+            self.bubble_visible_providers.push(Provider::Agy);
+        }
+        self.bubble_visibility_version = 1;
         self.cursor_bubble_label = normalize_bubble_label(&self.cursor_bubble_label, "C");
         self.codex_bubble_label = normalize_bubble_label(&self.codex_bubble_label, "X");
         self.claude_bubble_label = normalize_bubble_label(&self.claude_bubble_label, "A");
@@ -320,12 +356,12 @@ impl SettingsStore {
     }
 
     /// The desktop and headless widget may discover the same tool concurrently.
-    /// Merge only the provider order into the latest row, preserving unrelated fields.
+    /// Merge the provider lists into the latest row, preserving unrelated fields.
     pub(crate) fn import_detected(
         &self,
         current: &AppSettings,
         found: &[Provider],
-    ) -> Result<Vec<Provider>, String> {
+    ) -> Result<AppSettings, String> {
         let mut connection = self.open_database()?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -343,10 +379,12 @@ impl SettingsStore {
             .normalized();
         if settings.import_providers(found) {
             json["bubbleProviderOrder"] = serde_json::json!(settings.bubble_provider_order);
+            json["bubbleVisibleProviders"] = serde_json::json!(settings.bubble_visible_providers);
+            json["bubbleVisibilityVersion"] = settings.bubble_visibility_version.into();
             Self::write_json(&tx, &json.to_string())?;
         }
         tx.commit().map_err(|_| "无法保存配置".to_string())?;
-        Ok(settings.bubble_provider_order)
+        Ok(settings)
     }
 
     fn write_json(connection: &Connection, json: &str) -> Result<(), String> {

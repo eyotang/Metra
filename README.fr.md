@@ -40,7 +40,9 @@ Lors du passage d’une version à signature ad hoc à une version signée avec 
 
 Au démarrage, Metra recherche les outils installés. Dans les **Paramètres**, cliquez sur **Se connecter** à côté du nom de l’outil et suivez les instructions. Metra vérifie automatiquement la connexion. Après une installation, cliquez sur **Rechercher les outils**.
 
-Seuls les outils auxquels vous êtes connecté apparaissent dans le panneau d’utilisation, la bulle et la barre d’état. Metra ajoute chaque outil une seule fois et conserve sa position, son libellé et sa couleur après une déconnexion ou une désinstallation.
+Le panneau d’utilisation affiche tous les outils auxquels vous êtes connecté. Metra ajoute chaque outil une seule fois et conserve sa position, son libellé et sa couleur après une déconnexion ou une désinstallation.
+
+Dans **Paramètres → Affichage des services**, cochez les services à afficher dans la bulle et la barre d’état. Metra continue de détecter automatiquement les services décochés et de les afficher dans le panneau d’utilisation. Vos choix sont conservés après un redémarrage.
 
 Cliquez sur la bulle pour consulter votre consommation. Pour obtenir les chiffres précis de Cursor, activez la **Compatibilité Cursor** dans les paramètres et autorisez la lecture des identifiants locaux.
 

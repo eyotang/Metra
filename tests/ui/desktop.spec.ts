@@ -16,12 +16,15 @@ const fixture: Payload = {
     claude: { provider: 'claude', status: 'available', plan: null, capturedAt: '2026-10-25T06:00:00Z', quotas: [], tokens: null, cost: null, stale: false, message: '<script>alert("untrusted")</script>' },
     agy: { provider: 'agy', status: 'available', plan: null, capturedAt: '2026-10-25T06:00:00Z', quotas: [{ label: 'Gemini', usedPercent: 35, remainingPercent: 65, resetsAt: null }], tokens: null, cost: null, stale: false, message: null },
   },
-  settings: { displayMode: 'bubble', refreshMinutes: 5, autostart: false, cursorCompatEnabled: false, bubbleSnapEnabled: true, bubblePercentMode: 'remaining', uiLanguage: 'en', bubbleProviderOrder: ['cursor', 'codex', 'claude'], cursorBubbleLabel: 'C', codexBubbleLabel: 'X', claudeBubbleLabel: 'A', agyBubbleLabel: 'G', cursorBubbleColor: '#9c83ff', codexBubbleColor: '#4bd8c0', claudeBubbleColor: '#e99068', agyBubbleColor: '#7698ee' },
+  settings: { displayMode: 'bubble', refreshMinutes: 5, autostart: false, cursorCompatEnabled: false, bubbleSnapEnabled: true, bubblePercentMode: 'remaining', uiLanguage: 'en', bubbleProviderOrder: ['cursor', 'codex', 'claude'], bubbleVisibleProviders: ['cursor', 'codex', 'claude'], cursorBubbleLabel: 'C', codexBubbleLabel: 'X', claudeBubbleLabel: 'A', agyBubbleLabel: 'G', cursorBubbleColor: '#9c83ff', codexBubbleColor: '#4bd8c0', claudeBubbleColor: '#e99068', agyBubbleColor: '#7698ee' },
   entries: [{ provider: 'cursor', label: 'C', value: 77, stale: false, color: '#9c83ff' }, { provider: 'codex', label: 'X', value: 70, stale: true, color: '#4bd8c0' }, { provider: 'claude', label: 'A', value: null, stale: false, color: '#e99068' }],
   locale: 'en', translations: en, palette: ['#9c83ff', '#4bd8c0', '#e99068', '#ff6b6b'],
   update: { version: '0.5.0', notes: 'A newer release', error: null, downloading: false },
   canInstall: false, version: '0.4.1', panel: 'details', peek: false, loginRunning: null, loginCandidates: [],
 };
+function providerSettings(order: Provider[], visible = [...order]) {
+  return { ...fixture.settings, bubbleProviderOrder: order, bubbleVisibleProviders: visible };
+}
 // setup installs this in-process bridge before the application loads.
 interface UsageFixtureWindow extends Window {
   fixture: Payload;
@@ -60,7 +63,11 @@ async function setup(page: Page, overrides: Partial<Payload> = {}, visible = tru
         if (cmd === 'change_setting') {
           const { kind, value } = args.change; const s = w.fixture.settings;
           const fields: Record<string, string> = { display: 'displayMode', percent: 'bubblePercentMode', refresh: 'refreshMinutes', language: 'uiLanguage', snap: 'bubbleSnapEnabled', autostart: 'autostart', compat: 'cursorCompatEnabled', order: 'bubbleProviderOrder' };
-          if (kind === 'label') s[`${value.provider}BubbleLabel`] = [...value.label.trim()].slice(0, 3).join('') || ({ cursor: 'C', codex: 'X', claude: 'A', agy: 'G' } as any)[value.provider];
+          if (kind === 'visible') {
+            if (!value.visible && s.bubbleVisibleProviders.length === 1) throw w.fixture.translations['config.keepOne'];
+            s.bubbleVisibleProviders = s.bubbleVisibleProviders.filter((p: Provider) => p !== value.provider);
+            if (value.visible) s.bubbleVisibleProviders.push(value.provider);
+          } else if (kind === 'label') s[`${value.provider}BubbleLabel`] = [...value.label.trim()].slice(0, 3).join('') || ({ cursor: 'C', codex: 'X', claude: 'A', agy: 'G' } as any)[value.provider];
           else if (kind === 'color') s[`${value.provider}BubbleColor`] = value.color;
           else s[fields[kind]] = value;
           if (kind === 'language') { w.fixture.locale = value === 'system' ? 'en' : value; w.fixture.translations = (catalogs as any)[w.fixture.locale]; }
@@ -84,7 +91,7 @@ test('details render real payload fields, cached data and escaped provider messa
 });
 test('a scan with no tools leaves a rescan action and no provider controls', async ({ page }) => {
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: [] }, entries: [],
+    settings: providerSettings([]), entries: [],
     snapshot: {
       refreshing: true,
       cursor: { ...fixture.snapshot.cursor, status: 'not_installed' },
@@ -110,17 +117,19 @@ test('a scan with no tools leaves a rescan action and no provider controls', asy
     const w = window as UsageFixtureWindow;
     w.fixture.snapshot.agy.status = 'available';
     w.fixture.settings.bubbleProviderOrder = ['agy'];
+    w.fixture.settings.bubbleVisibleProviders = ['agy'];
     w.publish();
     w.publish();
   });
   await expect(page.locator('[data-order-provider]')).toHaveCount(1);
   await expect(page.locator('[data-order-provider=agy]')).toContainText('Antigravity');
+  await expect(page.getByRole('checkbox', { name: 'Show Antigravity' })).toBeChecked();
   await expect(page.locator('.order-handle')).toHaveCount(0);
   await expect(page.getByText(en['provider.noneDetected'])).toHaveCount(0);
 });
 test('only signed-in tools appear in the panel and can be reordered, labeled and recolored', async ({ page }) => {
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: ['agy', 'codex'] },
+    settings: providerSettings(['agy', 'codex'], ['codex']),
     loginCandidates: ['claude'],
     snapshot: {
       ...fixture.snapshot,
@@ -139,6 +148,9 @@ test('only signed-in tools appear in the panel and can be reordered, labeled and
   await expect(page.locator('[data-order-provider]')).toHaveCount(2);
   await expect(page.locator('[data-login-provider]')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Sign in Claude Code' })).toBeVisible();
+  await expect(page.getByRole('checkbox')).toHaveCount(2);
+  const showAgy = page.getByRole('checkbox', { name: 'Show Antigravity' });
+  await expect(showAgy).not.toBeChecked();
   await expect(page.locator('[data-setting=compat]')).toHaveCount(0);
   const label = page.getByRole('textbox', { name: 'Antigravity label' });
   await label.fill('AG'); await label.press('Tab');
@@ -148,12 +160,14 @@ test('only signed-in tools appear in the panel and can be reordered, labeled and
   await expect.poll(() => page.evaluate(() => (window as UsageFixtureWindow).fixture.settings.bubbleProviderOrder)).toEqual(['codex', 'agy']);
   await dragProvider(page, 'agy', 'codex', false);
   await expect.poll(() => page.evaluate(() => (window as UsageFixtureWindow).fixture.settings)).toMatchObject({
-    bubbleProviderOrder: ['agy', 'codex'], agyBubbleLabel: 'AG', agyBubbleColor: '#ff6b6b',
+    bubbleProviderOrder: ['agy', 'codex'], bubbleVisibleProviders: ['codex'], agyBubbleLabel: 'AG', agyBubbleColor: '#ff6b6b',
   });
+  await showAgy.press('Space');
+  await expect(showAgy).toBeChecked();
 });
 test('Cursor access can still be revoked after Cursor disappears', async ({ page }) => {
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: ['codex'], cursorCompatEnabled: true },
+    settings: { ...providerSettings(['codex']), cursorCompatEnabled: true },
     snapshot: { ...fixture.snapshot, cursor: { ...fixture.snapshot.cursor, status: 'not_installed' } },
   });
   await page.goto('/?view=panel'); await settings(page);
@@ -164,7 +178,7 @@ test('Cursor access can still be revoked after Cursor disappears', async ({ page
 });
 test('a desktop-only Cursor install keeps optional access separate from active tools', async ({ page }) => {
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: ['agy'] },
+    settings: providerSettings(['agy']),
     loginCandidates: ['cursor'],
     snapshot: { ...fixture.snapshot, cursor: { ...fixture.snapshot.cursor, status: 'desktop_installed' } },
   });
@@ -186,14 +200,14 @@ test('signed-out tools have named sign-in buttons only in settings and become ed
   const snapshot = structuredClone(fixture.snapshot);
   for (const id of candidates) snapshot[id].status = 'not_logged_in';
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: [] }, entries: [],
+    settings: providerSettings([]), entries: [],
     snapshot, loginCandidates: candidates,
   });
   await page.goto('/?view=panel');
   await expect(page.locator('.provider-card, [data-action=login], [data-action=recheck]')).toHaveCount(0);
   await settings(page);
   await expect(page.locator('[data-login-provider] strong')).toHaveText(Object.values(names));
-  await expect(page.locator('[data-order-provider], .order-handle, .label-input, .color-trigger, #order-help')).toHaveCount(0);
+  await expect(page.locator('[data-order-provider], wa-checkbox, .order-handle, .label-input, .color-trigger, #order-help')).toHaveCount(0);
   await expect(page.getByText(en['provider.noneDetected'])).toHaveCount(0);
   await expect(page.getByText(en['status.notLoggedIn'])).toHaveCount(0);
   await expect(page.locator('.provider-login .hint')).toHaveCount(0);
@@ -215,11 +229,13 @@ test('signed-out tools have named sign-in buttons only in settings and become ed
       w.fixture.loginCandidates = w.fixture.loginCandidates.filter(p => p !== provider);
       w.fixture.snapshot[provider].status = 'available';
       w.fixture.settings.bubbleProviderOrder.push(provider);
+      w.fixture.settings.bubbleVisibleProviders.push(provider);
       w.publish();
       w.publish();
     }, id);
     await expect(page.locator(`[data-login-provider=${id}]`)).toHaveCount(0);
     await expect(page.locator(`[data-order-provider=${id}]`)).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: `Show ${names[id]}` })).toBeChecked();
   }
   expect(await page.evaluate(() => (window as any).calls.filter((call: any) => call.cmd === 'login_provider')))
     .toEqual(candidates.map(provider => ({ cmd: 'login_provider', args: { provider } })));
@@ -231,7 +247,7 @@ test('signed-out tools have named sign-in buttons only in settings and become ed
 });
 test('a failed login leaves the sign-in and rescan actions available', async ({ page }) => {
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: ['cursor', 'claude'] },
+    settings: providerSettings(['cursor', 'claude']),
     loginCandidates: ['codex'],
     snapshot: { ...fixture.snapshot, codex: { ...fixture.snapshot.codex, status: 'not_logged_in' } },
   });
@@ -256,7 +272,7 @@ test('automatic snapping starts enabled and stays off after a manual change and 
   expect(await page.evaluate(() => (window as UsageFixtureWindow).fixture.settings.bubbleSnapEnabled)).toBe(false);
 });
 test('empty bubble shows a placeholder while scanning and when no tools are found', async ({ page }) => {
-  await setup(page, { entries: [], settings: { ...fixture.settings, bubbleProviderOrder: [] }, snapshot: { ...fixture.snapshot, refreshing: true } });
+  await setup(page, { entries: [], settings: providerSettings([]), snapshot: { ...fixture.snapshot, refreshing: true } });
   await page.setViewportSize({ width: 56, height: 56 });
   await page.goto('/?view=bubble');
   const bubble = page.locator('#bubble');
@@ -269,6 +285,12 @@ test('empty bubble shows a placeholder while scanning and when no tools are foun
   });
   await expect(bubble).toHaveText('—');
   await expect(bubble).toHaveAttribute('title', en['provider.noneDetected']);
+  await page.evaluate(() => {
+    const w = window as UsageFixtureWindow;
+    w.fixture.settings.bubbleProviderOrder = ['codex'];
+    w.publish();
+  });
+  await expect(bubble).toHaveAttribute('title', en['app.usageSubtitle']);
 });
 test('Cursor keeps the signed-in state when exact usage cannot be read', async ({ page }) => {
   const message = en['cursor.localTokenDecryptionFailed'];
@@ -297,7 +319,7 @@ test('compatibility requires the consent screen and explicit enable action', asy
   await expect(page.getByText('77% remaining')).toBeVisible();
   expect(await page.evaluate(() => (window as any).fixture.settings.cursorCompatEnabled)).toBe(true);
 });
-test('provider order, label and palette remain usable without provider toggles', async ({ page }) => {
+test('provider order, label and palette remain usable with visibility controls', async ({ page }) => {
   await setup(page); await page.goto('/?view=panel'); await settings(page);
   const handle = page.getByRole('button', { name: "Drag to change Claude Code's display order", exact: true });
   await handle.focus(); await handle.press('ArrowUp');
@@ -309,8 +331,35 @@ test('provider order, label and palette remain usable without provider toggles',
   await page.getByRole('button', { name: 'Choose Cursor marker color; currently #ff6b6b' }).click();
   expect(await page.evaluate(() => (window as any).fixture.settings.cursorBubbleColor)).toBe('#ff6b6b');
   await expect(page.locator('.provider-list')).not.toContainText('Antigravity');
-  await expect(page.locator('.provider-list').getByRole('checkbox')).toHaveCount(0);
+  await expect(page.locator('.provider-list').getByRole('checkbox')).toHaveCount(3);
+  await page.locator('wa-checkbox[data-provider-visible=cursor]').click();
+  await expect(page.getByRole('checkbox', { name: 'Show Cursor' })).not.toBeChecked();
   await page.screenshot({ path: test.info().outputPath('settings.png') });
+});
+test('hiding providers keeps their details and prevents hiding the last visible tool', async ({ page }) => {
+  await setup(page); await page.goto('/?view=panel'); await settings(page);
+  for (const provider of ['cursor', 'codex', 'claude']) {
+    await page.locator(`wa-checkbox[data-provider-visible=${provider}]`).click();
+  }
+  await expect(page.getByRole('status')).toContainText(en['config.keepOne']);
+  await expect(page.getByRole('checkbox', { name: 'Show Claude Code' })).toBeChecked();
+  expect(await page.evaluate(() => (window as UsageFixtureWindow).fixture.settings.bubbleVisibleProviders)).toEqual(['claude']);
+  await page.getByRole('button', { name: en['menu.rescanCli'] }).click();
+  await page.locator('[data-action=details]').click();
+  await expect(page.locator('.provider-card')).toHaveCount(3);
+  await settings(page);
+  await expect(page.getByRole('checkbox', { name: 'Show Codex' })).not.toBeChecked();
+  await page.locator('wa-checkbox[data-provider-visible=codex]').click();
+  await expect(page.getByRole('checkbox', { name: 'Show Codex' })).toBeChecked();
+});
+test('a hidden tool can be shown again when no other service is available', async ({ page }) => {
+  await setup(page, { settings: providerSettings(['codex'], []), entries: [] });
+  await page.goto('/?view=panel'); await settings(page);
+  const show = page.getByRole('checkbox', { name: 'Show Codex' });
+  await expect(show).not.toBeChecked();
+  await show.press('Space');
+  await expect(show).toBeChecked();
+  expect(await page.evaluate(() => (window as UsageFixtureWindow).fixture.settings.bubbleVisibleProviders)).toEqual(['codex']);
 });
 test('failed settings changes report errors and restore persisted values', async ({ page }) => {
   await setup(page); await page.goto('/?view=panel'); await settings(page);
@@ -332,6 +381,7 @@ test('languages switch live and retain provider preferences', async ({ page }) =
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
     const catalog = ({ 'zh-CN': zh, ja, ko, fr, de, ru, en } as Record<string, typeof en>)[locale];
     await expect(page.getByText(catalog['config.title'], { exact: true })).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: catalog['config.providerVisible'].replace('{provider}', 'Cursor') })).toBeChecked();
     await expect(page.getByRole('button', { name: `${catalog['provider.signIn']} Antigravity`, exact: true })).toBeVisible();
     await expect(page.getByText(catalog['status.notLoggedIn'])).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).fixture.settings.uiLanguage)).toBe(locale);
@@ -626,6 +676,7 @@ test('ending a drag cannot overwrite a concurrent scan result', async ({ page })
     w.fixture.snapshot.cursor.status = 'not_logged_in';
     w.fixture.loginCandidates = ['cursor'];
     w.fixture.settings.bubbleProviderOrder = ['codex', 'claude', 'agy'];
+    w.fixture.settings.bubbleVisibleProviders = ['codex', 'claude', 'agy'];
     w.publish();
   });
   await page.mouse.up();
@@ -729,7 +780,7 @@ test('a narrow capsule hides labels even before the peek state arrives', async (
 });
 test('all four signed-in tools fit inside the floating bubble', async ({ page }) => {
   await setup(page, {
-    settings: { ...fixture.settings, bubbleProviderOrder: ['cursor', 'codex', 'claude', 'agy'] },
+    settings: providerSettings(['cursor', 'codex', 'claude', 'agy']),
     entries: [...fixture.entries, { provider: 'agy', label: 'G', value: 65, stale: false, color: '#7698ee' }],
   });
   await page.setViewportSize({ width: 56, height: 56 });

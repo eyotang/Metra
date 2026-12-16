@@ -15,11 +15,25 @@ pub enum Change {
     Snap(bool),
     Autostart(bool),
     Compat(bool),
+    Visible { provider: Provider, visible: bool },
     Label { provider: Provider, label: String },
     Color { provider: Provider, color: String },
     Order(Vec<Provider>),
 }
 impl Change {
+    /// Validate against the active view so offline tools cannot count as visible.
+    pub fn validate(&self, settings: &AppSettings) -> Result<(), String> {
+        if let Self::Visible {
+            provider,
+            visible: false,
+        } = self
+            && settings.bubble_visible_providers.as_slice() == [*provider]
+        {
+            return Err(crate::i18n::I18n::new(settings.ui_language).t("config.keepOne"));
+        }
+        Ok(())
+    }
+
     pub fn apply(&self, settings: &mut AppSettings) {
         match self {
             Self::Display(v) => settings.display_mode = *v,
@@ -29,6 +43,16 @@ impl Change {
             Self::Snap(v) => settings.bubble_snap_enabled = *v,
             Self::Autostart(v) => settings.autostart = *v,
             Self::Compat(v) => settings.cursor_compat_enabled = *v,
+            Self::Visible { provider, visible } => {
+                let list = &mut settings.bubble_visible_providers;
+                if !visible {
+                    list.retain(|id| id != provider);
+                } else if settings.bubble_provider_order.contains(provider)
+                    && !list.contains(provider)
+                {
+                    list.push(*provider);
+                }
+            }
             Self::Order(order) => {
                 // The UI only knows about the current scan. Keep the slots of absent tools.
                 let saved = &mut settings.bubble_provider_order;
