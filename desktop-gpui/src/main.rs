@@ -68,7 +68,7 @@ struct Dashboard {
     update_timer: Option<Task<()>>,
     update_schedule: UpdateSchedule,
     update_feedback: Option<UpdateFeedback>,
-    login_task: Option<Task<()>>,
+    login_task: Option<(metra_lib::model::Provider, Task<()>)>,
     labels: Vec<(
         metra_lib::model::Provider,
         Entity<component::input::InputState>,
@@ -390,25 +390,33 @@ impl Render for Dashboard {
                 .child(content.child(self.consent(cx)))
                 .child(status);
         }
-        for provider in payload.settings.bubble_provider_order {
-            let (_, snapshot) = match provider {
-                metra_lib::model::Provider::Cursor => ("Cursor", &payload.snapshot.cursor),
-                metra_lib::model::Provider::Codex => ("Codex", &payload.snapshot.codex),
-                metra_lib::model::Provider::Claude => ("Claude Code", &payload.snapshot.claude),
-            };
-            content = content.child(self.usage_card(provider, snapshot, t, cx));
+        let order = &payload.settings.bubble_provider_order;
+        if order.is_empty() {
+            content = content.child(div().py_3().text_color(rgb(0xa0adc2)).child(t.t(
+                if payload.snapshot.refreshing {
+                    "common.loading"
+                } else {
+                    "provider.noneDetected"
+                },
+            )));
+        }
+        for &provider in order {
+            content =
+                content.child(self.usage_card(provider, payload.snapshot.get(provider), t, cx));
         }
         content = content.child(
             div()
                 .h_flex()
                 .gap_2()
-                .child(
-                    Button::new("recheck")
-                        .font_weight(typography::CONTROL_WEIGHT)
-                        .label(t.t("native.recheck"))
-                        .disabled(self.refresh_task.is_some())
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_mode(true, cx))),
-                )
+                .when(order.contains(&metra_lib::model::Provider::Cursor), |row| {
+                    row.child(
+                        Button::new("recheck")
+                            .font_weight(typography::CONTROL_WEIGHT)
+                            .label(t.t("native.recheck"))
+                            .disabled(self.refresh_task.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_mode(true, cx))),
+                    )
+                })
                 .child(
                     Button::new("check-update")
                         .font_weight(typography::CONTROL_WEIGHT)

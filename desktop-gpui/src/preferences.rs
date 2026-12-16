@@ -1,14 +1,13 @@
 use super::*;
 use gpui_kit::base::Switch;
 use gpui_kit::component::{
-    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     popover::Popover,
     searchable_list::{SearchableListItem, SearchableVec},
     select::{Select, SelectEvent, SelectState},
 };
 use metra_lib::{
-    model::Provider,
+    model::{Provider, ProviderStatus},
     settings::{BUBBLE_COLOR_PALETTE, BubblePercentMode, UiLanguage},
     settings_change::Change,
 };
@@ -21,11 +20,6 @@ impl Dashboard {
             return;
         }
         let settings = self.service.payload().settings;
-        if let Err(error) = change.validate(&settings) {
-            self.error = Some(error);
-            cx.notify();
-            return;
-        }
         if matches!(
             change,
             Change::Display(metra_lib::settings::DisplayMode::StatusBar)
@@ -60,11 +54,7 @@ impl Dashboard {
                 if this.error.is_none() {
                     if let Some((provider, submitted)) = label_submission {
                         let saved = this.service.payload().settings;
-                        let normalized = match provider {
-                            Provider::Cursor => saved.cursor_bubble_label,
-                            Provider::Codex => saved.codex_bubble_label,
-                            Provider::Claude => saved.claude_bubble_label,
-                        };
+                        let normalized = saved.bubble_style(provider).0.to_owned();
                         this.saved_labels.push((provider, submitted, normalized));
                     }
                     if interval_changed {
@@ -93,7 +83,9 @@ impl Dashboard {
     }
 
     pub(super) fn preferences(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let s = self.service.payload().settings;
+        let payload = self.service.payload();
+        let candidates = payload.snapshot.login_candidates();
+        let s = payload.settings;
         let t = I18n::new(s.ui_language);
         let busy = self.settings_task.is_some();
         use metra_lib::settings::DisplayMode;
@@ -172,20 +164,26 @@ impl Dashboard {
                     this.save(Change::Autostart(*enabled), cx)
                 }),
             ))
-            .child(setting_switch(
-                "compatibility",
-                t.t("menu.cursorCompat"),
-                Some(t.t("menu.cursorCompatHint")),
-                s.cursor_compat_enabled,
-                busy,
-                cx.listener(|this, enabled: &bool, window, cx| {
-                    if *enabled {
-                        this.navigate(Page::Consent, window, cx);
-                    } else {
-                        this.save(Change::Compat(false), cx);
-                    }
-                }),
-            ))
+            .when(
+                s.cursor_compat_enabled
+                    || payload.snapshot.cursor.status != ProviderStatus::NotInstalled,
+                |view| {
+                    view.child(setting_switch(
+                        "compatibility",
+                        t.t("menu.cursorCompat"),
+                        Some(t.t("menu.cursorCompatHint")),
+                        s.cursor_compat_enabled,
+                        busy,
+                        cx.listener(|this, enabled: &bool, window, cx| {
+                            if *enabled {
+                                this.navigate(Page::Consent, window, cx);
+                            } else {
+                                this.save(Change::Compat(false), cx);
+                            }
+                        }),
+                    ))
+                },
+            )
             .child(
                 div()
                     .v_flex()
@@ -197,14 +195,78 @@ impl Dashboard {
                             .font_weight(typography::HEADING_WEIGHT)
                             .child(t.t("config.title")),
                     )
-                    .child(setting_hint(t.t("config.reorderHint"))),
+                    .when(
+                        candidates.is_empty() && s.bubble_provider_order.is_empty(),
+                        |view| {
+                            view.child(setting_hint(t.t(if payload.snapshot.refreshing {
+                                "common.loading"
+                            } else {
+                                "provider.noneDetected"
+                            })))
+                        },
+                    ),
             );
+        for provider in candidates {
+            let signing_in = self
+                .login_task
+                .as_ref()
+                .is_some_and(|(id, _)| *id == provider);
+            let accent = provider_accent(s.bubble_style(provider).1);
+            let action = t.t(if signing_in {
+                "provider.signingIn"
+            } else {
+                "provider.signIn"
+            });
+            view = view.child(
+                div()
+                    .v_flex()
+                    .mt(px(7.))
+                    .gap(px(5.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgba(0xffffff10))
+                    .bg(rgba(0xffffff03))
+                    .py(px(7.))
+                    .px(px(10.))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(accent)
+                                    .child(provider.name()),
+                            )
+                            .child(
+                                Button::new(("provider-login", provider as usize))
+                                    .small()
+                                    .outline()
+                                    .h(px(28.))
+                                    .border_color(rgb(0x545868))
+                                    .font_weight(typography::CONTROL_WEIGHT)
+                                    .accessibility_label(format!("{action} {}", provider.name()))
+                                    .label(action)
+                                    .disabled(busy || self.login_task.is_some())
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.login(provider, cx)),
+                                    ),
+                            ),
+                    )
+                    .when(signing_in, |row| {
+                        row.child(setting_hint(t.t("provider.loginHint")))
+                    }),
+            );
+        }
+        if s.bubble_provider_order.len() > 1 {
+            view = view.child(setting_hint(t.t("config.reorderHint")).mt(px(5.)));
+        }
         for provider in s.bubble_provider_order.iter().copied() {
-            let (name, color) = match provider {
-                Provider::Cursor => ("Cursor", &s.cursor_bubble_color),
-                Provider::Codex => ("Codex", &s.codex_bubble_color),
-                Provider::Claude => ("Claude Code", &s.claude_bubble_color),
-            };
+            let name = provider.name();
+            let (_, color) = s.bubble_style(provider);
             let accent = provider_accent(color);
             let Some((_, input, _, focus)) = self.labels.iter().find(|(p, ..)| *p == provider)
             else {
@@ -263,7 +325,7 @@ impl Dashboard {
                             .h_flex()
                             .items_center()
                             .gap(px(5.))
-                            .child(handle)
+                            .when(s.bubble_provider_order.len() > 1, |row| row.child(handle))
                             .child(
                                 div()
                                     .flex_1()
@@ -271,24 +333,6 @@ impl Dashboard {
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(accent)
                                     .child(name),
-                            )
-                            .child(
-                                Checkbox::new("visible")
-                                    .accessibility_label(t.format(
-                                        "config.providerVisible",
-                                        &[("provider", name.into())],
-                                    ))
-                                    .checked(s.bubble_visible_providers.contains(&provider))
-                                    .disabled(busy)
-                                    .on_change(cx.listener(move |this, visible: &bool, _, cx| {
-                                        this.save(
-                                            Change::Visible {
-                                                provider,
-                                                visible: *visible,
-                                            },
-                                            cx,
-                                        )
-                                    })),
                             ),
                     )
                     .child(
@@ -757,7 +801,7 @@ pub(super) mod smoke {
     use super::*;
 
     thread_local! {
-        static ROWS: Cell<[Option<Bounds<Pixels>>; 3]> = const { Cell::new([None; 3]) };
+        static ROWS: Cell<[Option<Bounds<Pixels>>; Provider::ALL.len()]> = const { Cell::new([None; Provider::ALL.len()]) };
         static LANGUAGE_TRIGGER: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
         static COLOR_TRIGGER: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
         static COLOR_SWATCH: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
@@ -887,11 +931,7 @@ impl Render for DraggedProvider {
             .rounded_md()
             .bg(rgb(0x232938))
             .text_color(rgb(0xffffff))
-            .child(match self.0 {
-                Provider::Cursor => "Cursor",
-                Provider::Codex => "Codex",
-                Provider::Claude => "Claude Code",
-            })
+            .child(self.0.name())
     }
 }
 impl Dashboard {
@@ -908,11 +948,8 @@ impl Dashboard {
             return;
         }
         let s = self.service.payload().settings;
-        for (provider, label) in [
-            (Provider::Cursor, s.cursor_bubble_label),
-            (Provider::Codex, s.codex_bubble_label),
-            (Provider::Claude, s.claude_bubble_label),
-        ] {
+        for provider in Provider::ALL {
+            let label = s.bubble_style(provider).0.to_owned();
             let input = cx.new(|cx| {
                 let mut input = InputState::new(window, cx);
                 input.set_value(label, window, cx);
@@ -922,11 +959,7 @@ impl Dashboard {
                 if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     let value = input.read(cx).value().to_string();
                     let settings = this.service.payload().settings;
-                    let previous = match provider {
-                        Provider::Cursor => settings.cursor_bubble_label,
-                        Provider::Codex => settings.codex_bubble_label,
-                        Provider::Claude => settings.claude_bubble_label,
-                    };
+                    let previous = settings.bubble_style(provider).0;
                     if value != previous {
                         this.save(
                             Change::Label {

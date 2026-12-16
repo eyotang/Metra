@@ -23,29 +23,26 @@ impl StatusEntry {
     }
 }
 
+pub fn tooltip(title: &str, entries: &[StatusEntry]) -> String {
+    if entries.is_empty() {
+        return title.to_owned();
+    }
+    let summary = entries
+        .iter()
+        .map(StatusEntry::headline)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("{title} · {summary}")
+}
+
 pub fn entries(snapshot: &DashboardSnapshot, settings: &AppSettings) -> Vec<StatusEntry> {
     settings
         .bubble_provider_order
         .iter()
-        .filter(|provider| settings.bubble_visible_providers.contains(provider))
-        .map(|provider| {
-            let (data, label, color) = match provider {
-                Provider::Cursor => (
-                    &snapshot.cursor,
-                    &settings.cursor_bubble_label,
-                    &settings.cursor_bubble_color,
-                ),
-                Provider::Codex => (
-                    &snapshot.codex,
-                    &settings.codex_bubble_label,
-                    &settings.codex_bubble_color,
-                ),
-                Provider::Claude => (
-                    &snapshot.claude,
-                    &settings.claude_bubble_label,
-                    &settings.claude_bubble_color,
-                ),
-            };
+        .filter(|&&id| snapshot.get(id).status == crate::model::ProviderStatus::Available)
+        .map(|&provider| {
+            let data = snapshot.get(provider);
+            let (label, color) = settings.bubble_style(provider);
             let value = data
                 .quotas
                 .iter()
@@ -60,11 +57,11 @@ pub fn entries(snapshot: &DashboardSnapshot, settings: &AppSettings) -> Vec<Stat
                 })
                 .map(|value| value.clamp(0.0, 100.0).round() as u8);
             StatusEntry {
-                provider: *provider,
-                label: label.clone(),
+                provider,
+                label: label.to_owned(),
                 value,
                 stale: data.stale,
-                color: color.clone(),
+                color: color.to_owned(),
             }
         })
         .collect()
@@ -97,6 +94,7 @@ pub fn usage_icon(entry: &StatusEntry) -> Vec<u8> {
         Provider::Cursor => 'C',
         Provider::Codex => 'X',
         Provider::Claude => 'A',
+        Provider::Agy => 'G',
     };
     draw_glyph(&mut pixels, mark, 13, 3, foreground);
     let value = entry.value.map_or_else(|| "--".into(), |n| n.to_string());
@@ -128,6 +126,7 @@ fn draw_glyph(pixels: &mut [u8], glyph: char, x: usize, y: usize, color: [u8; 4]
         '7' => [7, 1, 1, 2, 2],
         '8' => [7, 5, 7, 5, 7],
         '9' => [7, 5, 7, 1, 7],
+        'G' => [7, 4, 5, 5, 7],
         'C' => [7, 4, 4, 4, 7],
         'X' => [5, 5, 2, 5, 5],
         'A' => [2, 5, 7, 5, 5],
@@ -152,6 +151,13 @@ mod tests {
     use super::*;
     use crate::model::{ProviderSnapshot, ProviderStatus, QuotaWindow};
 
+    fn cursor_settings() -> AppSettings {
+        AppSettings {
+            bubble_provider_order: vec![Provider::Cursor],
+            ..Default::default()
+        }
+    }
+
     fn snapshot() -> DashboardSnapshot {
         let mut cursor =
             ProviderSnapshot::unavailable(Provider::Cursor, ProviderStatus::Available, "");
@@ -167,6 +173,7 @@ mod tests {
                 ProviderStatus::NotInstalled,
                 "",
             ),
+            agy: ProviderSnapshot::unavailable(Provider::Agy, ProviderStatus::NotInstalled, ""),
             refreshing: false,
         }
     }
@@ -174,17 +181,17 @@ mod tests {
     #[test]
     fn remaining_uses_the_most_constrained_quota() {
         assert_eq!(
-            entries(&snapshot(), &AppSettings::default())[0].headline(),
+            entries(&snapshot(), &cursor_settings())[0].headline(),
             "C 20%"
         );
     }
 
     #[test]
-    fn used_respects_order_visibility_labels_and_stale_data() {
+    fn used_respects_detection_order_labels_and_stale_data() {
         let settings = AppSettings {
             bubble_percent_mode: BubblePercentMode::Used,
             bubble_provider_order: vec![Provider::Claude, Provider::Codex, Provider::Cursor],
-            bubble_visible_providers: vec![Provider::Cursor, Provider::Codex],
+            bubble_visible_providers: vec![Provider::Claude],
             cursor_bubble_label: "CU".into(),
             ..AppSettings::default()
         };
@@ -195,7 +202,7 @@ mod tests {
                 .iter()
                 .map(StatusEntry::headline)
                 .collect::<Vec<_>>(),
-            vec!["X —", "CU 80% ·"]
+            vec!["CU 80% ·"]
         );
     }
 
@@ -204,18 +211,24 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.cursor.quotas[0].remaining_percent = f64::NAN;
         snapshot.cursor.quotas[1].remaining_percent = f64::INFINITY;
-        assert_eq!(entries(&snapshot, &AppSettings::default())[0].value, None);
+        assert_eq!(entries(&snapshot, &cursor_settings())[0].value, None);
     }
 
     #[test]
     fn icons_render_unknown_zero_and_three_digit_values() {
-        let mut entry = entries(&snapshot(), &AppSettings::default()).remove(0);
+        let mut entry = entries(&snapshot(), &cursor_settings()).remove(0);
         for value in [None, Some(0), Some(99), Some(100)] {
             entry.value = value;
             entry.stale = true;
             let pixels = usage_icon(&entry);
             assert_eq!(pixels.len(), 32 * 32 * 4);
-            assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] == 255)
+            );
         }
     }
 }

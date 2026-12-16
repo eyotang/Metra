@@ -82,6 +82,7 @@ fn publish(used: f64, cx: &mut App) {
             &mut snapshot.cursor,
             &mut snapshot.codex,
             &mut snapshot.claude,
+            &mut snapshot.agy,
         ] {
             data.quotas = vec![metra_lib::model::QuotaWindow::from_used_percent(
                 "Smoke", used, None, None,

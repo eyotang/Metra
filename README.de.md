@@ -6,10 +6,10 @@
 
 **Die Nutzung Ihrer KI-Codingtools auf einen Blick.**
 
-Limits, Tokens und Kosten von Cursor, Codex und Claude Code in einer kleinen Desktop-Anzeige. Für **macOS, Windows und Linux**.
+Kontingente, Token und Kosten von Cursor, Codex, Claude Code und Antigravity CLI (`agy`) auf dem Desktop im Blick behalten. Für **macOS, Windows und Linux**.
 
 - **Immer im Blick.** Blase frei verschieben, am Rand andocken oder die Statusleiste nutzen.
-- **Drei Tools, ein Ort.** Verfügbare Limits, Rücksetzzeiten und Nutzung schnell prüfen.
+- **Alle Tools im Überblick.** Verfügbare Kontingente, Rücksetzzeiten und Nutzung schnell prüfen.
 - **Nach Ihren Wünschen.** Reihenfolge, Beschriftungen, Farben und Intervalle anpassen. Sieben Sprachen mit automatischer Erkennung.
 
 Die Desktop-Oberfläche verwendet GPUI und GPUI Kit ohne WebView-Laufzeit.
@@ -38,7 +38,13 @@ sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 
 Beim Wechsel von einer Ad-hoc-signierten Version zu einer mit Developer ID signierten Version kann der Schlüsselbund erneut um Erlaubnis bitten. Wählen Sie für Metra **Immer erlauben**, damit spätere Versionen desselben Entwicklerteams auf diesen Eintrag zugreifen können.
 
-Metra starten, bei den verwendeten Tools anmelden und auf die Blase klicken. Für genaue Cursor-Daten die **Cursor-Kompatibilität** in den Einstellungen aktivieren und dem Lesen lokaler Zugangsdaten zustimmen. Die Blase lässt sich durch Ziehen verschieben, unter Windows auch auf einen anderen Monitor. Bei aktiviertem automatischem Andocken klappt sie am Rand des Monitors ein, auf dem sie abgelegt wurde.
+Metra sucht beim Start nach installierten Tools. Klicken Sie in den **Einstellungen** neben dem Tool auf **Anmelden** und folgen Sie den Anweisungen. Metra prüft die Anmeldung anschließend automatisch. Nach der Installation eines neuen Tools klicken Sie auf **Tools suchen**.
+
+In der Nutzungsübersicht, der Blase und der Statusleiste erscheinen nur Tools, bei denen Sie angemeldet sind. Metra fügt jedes Tool nur einmal hinzu. Reihenfolge, Beschriftung und Farbe bleiben auch nach Abmeldung oder Deinstallation erhalten.
+
+Klicken Sie auf die Blase, um die Nutzung zu sehen. Für genaue Cursor-Daten die **Cursor-Kompatibilität** in den Einstellungen aktivieren und dem Lesen lokaler Zugangsdaten zustimmen.
+
+Ziehen Sie die Blase an die gewünschte Stelle, unter Windows auch auf einen anderen Monitor. Standardmäßig dockt sie am Rand des Monitors an, auf dem Sie sie loslassen. Wenn Sie **Automatisch andocken** ausschalten, bleibt es auch nach einem Neustart deaktiviert.
 
 Sprache, Aktualisierungsintervall und Autostart in den Einstellungen ändern. Das Schließen eines Panels lässt Metra weiterlaufen; über Einstellungen oder Tray-Menü beenden.
 
@@ -72,6 +78,8 @@ npm run test:ui
 ```
 
 UI: `desktop-gpui/src/`; Datenerfassung: `src/providers/`; Aktualisierung: `src/service.rs`. `METRA_CONFIG_DIR` trennt Testeinstellungen von Ihren eigenen.
+
+Metra ruft die Antigravity-Kontingente mit `agy usage --json` ab. Um eine bestimmte `agy`-Datei zu verwenden, `METRA_AGY_PATH` auf den vollständigen Pfad zur ausführbaren Datei setzen.
 
 Jede PR auf ein Problem beschränken und Problem, Änderung und Prüfung beschreiben. Bei UI-Änderungen Screenshots beifügen; betroffene Übersetzungen und README-Dateien in allen sieben Sprachen aktualisieren.
 

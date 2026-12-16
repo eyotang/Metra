@@ -13,7 +13,8 @@ try {
   cpSync(resolve(import.meta.dirname, "../integrations/omarchy/metra.usage"), join(temporary, "widget"), { recursive: true });
   writeFileSync(join(temporary, "widget/qmldir"), "Widget 1.0 Widget.qml\nFixtureService 1.0 Service.qml\n");
   const provider = id => ({ provider: id, status: "available", plan: "Test", capturedAt: new Date().toISOString(), quotas: [{ label: "5h", remainingPercent: 50 }] });
-  const payload = { snapshot: Object.fromEntries(["cursor", "codex", "claude"].map(id => [id, provider(id)])), settings: {} };
+  const order = ["cursor", "codex", "claude", "agy"];
+  const payload = { snapshot: Object.fromEntries(order.map(id => [id, provider(id)])), settings: { bubbleProviderOrder: order } };
   writeFileSync(join(temporary, "widget/Service.qml"), `import QtQuick
 QtObject {
   property var payload: ${JSON.stringify(payload)}
@@ -64,7 +65,7 @@ ShellRoot {
     running: true
     onTriggered: {
       if (phase === 0) {
-        if (widget.providerIndex !== 1) { console.error("METRA_UI_FAIL: carousel did not advance"); return }
+        if (widget.providers.length !== 4 || widget.providerIndex !== 1) { console.error("METRA_UI_FAIL: carousel did not advance"); return }
         originalWidth = widget.implicitWidth
         widget.open()
       } else if (phase === 1) {
@@ -72,12 +73,21 @@ ShellRoot {
         widget.advance(-1)
         if (widget.providerIndex !== 0) { console.error("METRA_UI_FAIL: reverse navigation"); return }
         widget.advance(-1)
-        if (widget.providerIndex !== 2) { console.error("METRA_UI_FAIL: navigation wraparound"); return }
+        if (widget.providerIndex !== 3 || widget.headline !== "G 50%") { console.error("METRA_UI_FAIL: navigation wraparound to Antigravity"); return }
         if (widget.implicitWidth !== originalWidth) { console.error("METRA_UI_FAIL: bar width changed"); return }
         widget.close()
         widget.settings = ({cycleIntervalMs: 2000})
-      } else {
+      } else if (phase === 2) {
         if (widget.providerIndex !== 0) { console.error("METRA_UI_FAIL: carousel did not resume"); return }
+        fixtureBackend.payload = { snapshot: fixtureBackend.payload.snapshot, settings: { bubbleProviderOrder: [] } }
+        widget.open()
+      } else {
+        widget.advance(1)
+        if (widget.providers.length !== 0 || widget.headline !== "AI —") { console.error("METRA_UI_FAIL: empty scan"); return }
+        if (widget.implicitWidth !== originalWidth) { console.error("METRA_UI_FAIL: empty bar width changed"); return }
+        fixtureBackend.payload = { snapshot: fixtureBackend.payload.snapshot, settings: { bubbleProviderOrder: ["agy"] } }
+        if (widget.providers.length !== 1 || widget.headline !== "G 50%") { console.error("METRA_UI_FAIL: newly signed-in provider"); return }
+        widget.close()
         console.log("METRA_UI_PASS")
         stop()
       }
@@ -104,7 +114,7 @@ ShellRoot {
       if (!logs.includes("METRA_UI_PASS")) { clearTimeout(timeout); reject(new Error(`Quickshell exited (${code}):\n${logs}`)); }
     });
   });
-  console.log("Native QML carousel, reverse/wrap navigation, hover-panel pause, resume and fixed width: PASS");
+  console.log("Native QML four-tool carousel, reverse/wrap navigation, pause, resume, empty scan, sign-in and fixed width: PASS");
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

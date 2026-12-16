@@ -6,7 +6,7 @@ use super::formatting::{date, money, number};
 
 #[cfg(feature = "native-smoke")]
 thread_local! {
-    pub(super) static RENDERED_REFRESHING: std::cell::Cell<[bool; 3]> = const { std::cell::Cell::new([false; 3]) };
+    pub(super) static RENDERED_REFRESHING: std::cell::Cell<[bool; Provider::ALL.len()]> = const { std::cell::Cell::new([false; Provider::ALL.len()]) };
 }
 
 fn status_key(status: ProviderStatus) -> &'static str {
@@ -83,17 +83,9 @@ impl Dashboard {
         t: I18n,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = match provider {
-            Provider::Cursor => "Cursor",
-            Provider::Codex => "Codex",
-            Provider::Claude => "Claude Code",
-        };
+        let name = provider.name();
         let settings = self.service.payload().settings;
-        let (label, color) = match provider {
-            Provider::Cursor => (settings.cursor_bubble_label, settings.cursor_bubble_color),
-            Provider::Codex => (settings.codex_bubble_label, settings.codex_bubble_color),
-            Provider::Claude => (settings.claude_bubble_label, settings.claude_bubble_color),
-        };
+        let (label, color) = settings.bubble_style(provider);
         let accent =
             rgb(u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0x9c83ff));
         let running = self.refreshing.contains(&provider);
@@ -140,7 +132,7 @@ impl Dashboard {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(label),
+                                    .child(label.to_owned()),
                             )
                             .child(name),
                     )
@@ -271,24 +263,6 @@ impl Dashboard {
             if let Some(message) = &snapshot.message {
                 card = card.child(t.message(message));
             }
-        }
-        if provider == Provider::Cursor
-            && matches!(
-                snapshot.status,
-                ProviderStatus::NotLoggedIn | ProviderStatus::DesktopInstalled
-            )
-        {
-            card = card.child(
-                Button::new("cursor-login")
-                    .font_weight(typography::CONTROL_WEIGHT)
-                    .label(t.t(if self.login_task.is_some() {
-                        "cursor.opening"
-                    } else {
-                        "cursor.login"
-                    }))
-                    .disabled(self.login_task.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.login(cx))),
-            );
         }
         if provider == Provider::Cursor && !self.service.payload().settings.cursor_compat_enabled {
             card = card.child(

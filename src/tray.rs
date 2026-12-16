@@ -81,14 +81,9 @@ pub(crate) fn update(
         .tray_by_id("metra-status")
         .ok_or("System tray unavailable")?;
     let entries = status_bar::entries(&payload.snapshot, &payload.settings);
-    let summary = entries
-        .iter()
-        .map(status_bar::StatusEntry::headline)
-        .collect::<Vec<_>>()
-        .join("  |  ");
-    tray.set_tooltip(Some(format!("Metra · {summary}")))
+    tray.set_tooltip(Some(status_bar::tooltip("Metra", &entries)))
         .map_err(|e| e.to_string())?;
-    if payload.settings.display_mode == DisplayMode::StatusBar {
+    if payload.settings.display_mode == DisplayMode::StatusBar && !entries.is_empty() {
         if let Some(entry) = entries.get(cycle % entries.len().max(1)) {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             tray.set_title(Some(entry.headline()))

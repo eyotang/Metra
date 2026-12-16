@@ -127,7 +127,10 @@ impl ClaudeProvider {
             .executable()
             .ok_or_else(|| "未检测到 Claude Code CLI".to_string())?;
         let auth_status = read_auth_status(&executable, self.timeout)?;
-        let local_tokens = self.local_tokens();
+        // A logged-out installation should not trigger a scan of local session files.
+        let local_tokens = (auth_status["loggedIn"] == true)
+            .then(|| self.local_tokens())
+            .flatten();
         let mut snapshot = snapshot_from_auth_status(&auth_status, local_tokens.clone())?;
         if is_first_party_api_key_login(&auth_status) {
             self.enrich_with_official_usage(&mut snapshot, local_tokens);
@@ -660,6 +663,10 @@ fn minor_currency_units(value: &Value) -> Option<u64> {
 }
 
 impl UsageProvider for ClaudeProvider {
+    fn login_executable(&self) -> Option<ResolvedExecutable> {
+        self.executable()
+    }
+
     fn detect(&self) -> Detection {
         match self.executable() {
             Some(executable) => Detection {

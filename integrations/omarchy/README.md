@@ -3,11 +3,11 @@
 Native Quickshell bar widget for Omarchy 4's plugin API. It reuses Metra's
 existing Rust collectors without starting GTK, WebKit, a tray icon, or XWayland.
 
-The fixed-width bar label shows one provider at a time (`X 92%`). Multiple
-visible providers slide horizontally every five seconds; scrolling the mouse
-wheel switches manually. Hovering the label or card pauses the carousel.
-Each provider's headline uses its most constrained quota window; the card
-lists every window. The interval is adjustable in the plugin settings.
+The fixed-width bar label shows one provider at a time (`X 92%`). When several
+tools are active, the label cycles through them every five seconds.
+Scroll the mouse wheel to switch manually. Hovering the label or card pauses
+the carousel. Each provider's headline uses its most constrained quota window.
+The card lists every window. Adjust the interval in the plugin settings.
 
 Hover over the bar label for 180 ms to open the usage card. Moving into the
 card keeps it open; leaving both areas closes it after 320 ms, allowing time
@@ -16,9 +16,12 @@ requests an update. The panel never takes keyboard focus on hover.
 
 Percentages show **remaining** allowance. No quota is shown as `—`; it is not
 treated as 0%. Failed refreshes keep the last successful values marked stale.
-Provider order and visibility, refresh interval, and explicit Cursor
-compatibility consent are read from Metra's existing settings. Cursor
-compatibility is never implicitly enabled. One collector serves all monitors.
+At startup the collector scans for Cursor, Codex, Claude Code and Antigravity
+CLI (`agy`). It shows only installed tools you’re signed in to, in the order
+saved in Metra. Each tool is added once and keeps its settings after you sign
+out or uninstall it. The widget uses Metra's refresh interval and honors
+explicit consent for Cursor compatibility mode.
+One collector serves all monitors.
 
 ## Install
 

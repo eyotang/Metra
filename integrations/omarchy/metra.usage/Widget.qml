@@ -28,7 +28,7 @@ BarWidget {
   readonly property var providers: Model.providers(root.backend.payload)
   property string selectedProviderId: ""
   readonly property int providerIndex: Math.max(0, providers.findIndex(function(p) { return p.provider === root.selectedProviderId }))
-  readonly property string headline: Model.headline(providers[providerIndex])
+  readonly property string headline: providers.length || backend.refreshing ? Model.headline(providers[providerIndex]) : "AI —"
   property string previousHeadline: ""
   property real slideProgress: 0
   property int slideDirection: 1
@@ -174,7 +174,8 @@ BarWidget {
               font.bold: true
             }
             Text {
-              text: root.backend.refreshing ? "正在更新用量…" : "剩余额度 · Cursor / Codex / Claude Code"
+              text: root.backend.refreshing ? "正在更新用量…"
+                : root.providers.length || !root.backend.connected ? "剩余额度" : "未检测到已登录的工具"
               color: root.dim
               font.family: root.family
               font.pixelSize: Style.font.caption

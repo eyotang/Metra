@@ -9,6 +9,9 @@ const CODEX_NOT_LOGGED_IN: &str = "Codex 未登录";
 const CODEX_NETWORK_UNAVAILABLE: &str = "Codex 网络暂时不可用，请稍后重试";
 
 pub fn snapshot_from_messages(messages: &[Value]) -> Result<ProviderSnapshot, String> {
+    if account_is_explicitly_logged_out(messages) {
+        return Err(CODEX_NOT_LOGGED_IN.into());
+    }
     let account = result_for(messages, 1);
     let limits = result_for(messages, 2).ok_or_else(|| "Codex 未返回额度数据".to_string())?;
     let usage = result_for(messages, 3);
@@ -33,6 +36,9 @@ pub fn snapshot_from_messages(messages: &[Value]) -> Result<ProviderSnapshot, St
             .and_then(Value::as_str)
             .unwrap_or("Codex");
         append_bucket(&mut quotas, id, bucket);
+    }
+    if quotas.is_empty() && plan.is_none() && !has_account(messages) {
+        return Err("Codex 未返回额度数据".into());
     }
     let tokens = usage.map(|value| {
         let summary = value.get("summary").unwrap_or(&Value::Null);
@@ -77,6 +83,20 @@ fn account_is_explicitly_logged_out(messages: &[Value]) -> bool {
     result_for(messages, 1)
         .and_then(|result| result.get("account"))
         .is_some_and(Value::is_null)
+}
+
+fn has_account(messages: &[Value]) -> bool {
+    let Some(result) = result_for(messages, 1) else {
+        return false;
+    };
+    match result.get("account") {
+        Some(Value::Object(account)) => !account.is_empty(),
+        None => result
+            .get("planType")
+            .and_then(Value::as_str)
+            .is_some_and(|plan| !plan.trim().is_empty()),
+        _ => false,
+    }
 }
 
 fn response_error_code(message: &Value) -> Option<i64> {
@@ -256,23 +276,33 @@ impl CodexProvider {
                 }
             }
         }
-        let requests = [
+        let mut send = |request: Value| {
+            writeln!(stdin, "{request}")
+                .and_then(|_| stdin.flush())
+                .map_err(|_| "Codex App Server 写入失败".to_string())
+        };
+        for request in [
             serde_json::json!({"method":"initialized","params":{}}),
             serde_json::json!({"method":"account/read","id":1,"params":{"refreshToken":false}}),
-            serde_json::json!({"method":"account/rateLimits/read","id":2}),
-            serde_json::json!({"method":"account/usage/read","id":3}),
-        ];
-        for request in requests {
-            writeln!(stdin, "{}", request).map_err(|_| "Codex App Server 写入失败".to_string())?;
+        ] {
+            send(request)?;
         }
-        stdin
-            .flush()
-            .map_err(|_| "Codex App Server 写入失败".to_string())?;
+        let limits_request = serde_json::json!({"method":"account/rateLimits/read","id":2});
         while Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match receiver.recv_timeout(remaining.min(Duration::from_millis(250))) {
                 Ok(message) => {
                     let id = message.get("id").and_then(Value::as_u64);
+                    if id == Some(1) && result_for(&messages, 1).is_none() {
+                        // A logged-out install only needs the local account check.
+                        messages.push(message);
+                        if !has_account(&messages) {
+                            break;
+                        }
+                        send(limits_request.clone())?;
+                        send(serde_json::json!({"method":"account/usage/read","id":3}))?;
+                        continue;
+                    }
                     if id == Some(2) && message.get("error").is_some() && rate_limit_attempts < 2 {
                         diagnostics::warn(
                             "codex.rate_limits.retry",
@@ -286,15 +316,7 @@ impl CodexProvider {
                         );
                         rate_limit_attempts += 1;
                         thread::sleep(Duration::from_millis(300));
-                        let retry = serde_json::json!({
-                            "method": "account/rateLimits/read",
-                            "id": 2
-                        });
-                        writeln!(stdin, "{}", retry)
-                            .map_err(|_| "Codex App Server 写入失败".to_string())?;
-                        stdin
-                            .flush()
-                            .map_err(|_| "Codex App Server 写入失败".to_string())?;
+                        send(limits_request.clone())?;
                         continue;
                     }
                     if id == Some(2) {
@@ -310,9 +332,6 @@ impl CodexProvider {
                     }) {
                         break;
                     }
-                    if id.is_none() {
-                        continue;
-                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -324,9 +343,6 @@ impl CodexProvider {
         if let Some(rate_limit_error) = messages.iter().find(|message| {
             message.get("id").and_then(Value::as_u64) == Some(2) && message.get("error").is_some()
         }) {
-            if account_is_explicitly_logged_out(&messages) {
-                return Err(CODEX_NOT_LOGGED_IN.into());
-            }
             diagnostics::warn(
                 "codex.rate_limits.unavailable",
                 format!(
@@ -355,6 +371,10 @@ impl CodexProvider {
     }
 }
 impl UsageProvider for CodexProvider {
+    fn login_executable(&self) -> Option<ResolvedExecutable> {
+        self.executable()
+    }
+
     fn detect(&self) -> Detection {
         match self.executable() {
             Some(executable) => Detection {
@@ -629,10 +649,12 @@ mod boundary_tests {
             } else {
                 r#"$null = [Console]::In.ReadLine()
 [Console]::Out.WriteLine('{"id":0,"result":{"userAgent":"mock"}}'); [Console]::Out.Flush()
-for ($i = 0; $i -lt 4; $i++) {
+for ($i = 0; $i -lt 2; $i++) {
     $null = [Console]::In.ReadLine()
 }
 [Console]::Out.WriteLine('{"id":1,"result":{"account":{"type":"chatgpt","planType":"plus"}}}'); [Console]::Out.Flush()
+$null = [Console]::In.ReadLine()
+$null = [Console]::In.ReadLine()
 [Console]::Out.WriteLine('{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":25,"windowDurationMins":300}}}}'); [Console]::Out.Flush()
 [Console]::Out.WriteLine('{"id":3,"result":{"summary":{"lifetimeTokens":1234}}}'); [Console]::Out.Flush()
 "#
@@ -651,11 +673,14 @@ for ($i = 0; $i -lt 4; $i++) {
 IFS= read -r _ || exit 1
 printf '%s\n' '{"id":0,"result":{"userAgent":"mock"}}'
 request_count=0
-while [ "$request_count" -lt 4 ]; do
+while [ "$request_count" -lt 2 ]; do
     IFS= read -r _ || exit 1
     request_count=$((request_count + 1))
 done
-printf '%s\n' '{"id":1,"result":{"account":{"type":"chatgpt","planType":"plus"}}}' '{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":25,"windowDurationMins":300}}}}' '{"id":3,"result":{"summary":{"lifetimeTokens":1234}}}'
+printf '%s\n' '{"id":1,"result":{"account":{"type":"chatgpt","planType":"plus"}}}'
+IFS= read -r _ || exit 1
+IFS= read -r _ || exit 1
+printf '%s\n' '{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":25,"windowDurationMins":300}}}}' '{"id":3,"result":{"summary":{"lifetimeTokens":1234}}}'
 "#
             };
             std::fs::write(&path, body).unwrap();
@@ -676,10 +701,12 @@ printf '%s\n' '{"id":1,"result":{"account":{"type":"chatgpt","planType":"plus"}}
             let body = format!(
                 r#"$null = [Console]::In.ReadLine()
 [Console]::Out.WriteLine('{{"id":0,"result":{{"userAgent":"mock"}}}}'); [Console]::Out.Flush()
-for ($i = 0; $i -lt 4; $i++) {{
+for ($i = 0; $i -lt 2; $i++) {{
     $null = [Console]::In.ReadLine()
 }}
 [Console]::Out.WriteLine('{{"id":1,"result":{{"account":{{"type":"chatgpt","planType":"plus"}}}}}}'); [Console]::Out.Flush()
+$null = [Console]::In.ReadLine()
+$null = [Console]::In.ReadLine()
 [Console]::Out.WriteLine('{{"id":2,"error":{{"code":-32603,"message":"failed to fetch codex rate limits: error sending request"}}}}'); [Console]::Out.Flush()
 [Console]::Out.WriteLine('{{"id":3,"result":{{"summary":{{"lifetimeTokens":1234}}}}}}'); [Console]::Out.Flush()
 $null = [Console]::In.ReadLine()
@@ -703,11 +730,14 @@ $null = [Console]::In.ReadLine()
 IFS= read -r _ || exit 1
 printf '%s\n' '{{"id":0,"result":{{"userAgent":"mock"}}}}'
 request_count=0
-while [ "$request_count" -lt 4 ]; do
+while [ "$request_count" -lt 2 ]; do
     IFS= read -r _ || exit 1
     request_count=$((request_count + 1))
 done
-printf '%s\n' '{{"id":1,"result":{{"account":{{"type":"chatgpt","planType":"plus"}}}}}}' '{{"id":2,"error":{{"code":-32603,"message":"failed to fetch codex rate limits: error sending request"}}}}' '{{"id":3,"result":{{"summary":{{"lifetimeTokens":1234}}}}}}'
+printf '%s\n' '{{"id":1,"result":{{"account":{{"type":"chatgpt","planType":"plus"}}}}}}'
+IFS= read -r _ || exit 1
+IFS= read -r _ || exit 1
+printf '%s\n' '{{"id":2,"error":{{"code":-32603,"message":"failed to fetch codex rate limits: error sending request"}}}}' '{{"id":3,"result":{{"summary":{{"lifetimeTokens":1234}}}}}}'
 IFS= read -r _ || exit 1
 printf '%s\n' {final_rate_response}
 "#
@@ -789,6 +819,33 @@ printf '%s\n' {final_rate_response}
 
         assert!(account_is_explicitly_logged_out(&logged_out));
         assert!(!account_is_explicitly_logged_out(&logged_in));
+    }
+
+    #[test]
+    fn logged_out_account_overrides_empty_or_cached_rate_limits() {
+        for limits in [
+            serde_json::json!({}),
+            serde_json::json!({"rateLimits": {"planType": "plus", "primary": {"usedPercent": 25}}}),
+        ] {
+            let messages = [
+                serde_json::json!({"id": 1, "result": {"account": null}}),
+                serde_json::json!({"id": 2, "result": limits}),
+            ];
+            assert_eq!(
+                snapshot_from_messages(&messages).unwrap_err(),
+                CODEX_NOT_LOGGED_IN
+            );
+        }
+    }
+
+    #[test]
+    fn empty_responses_alone_do_not_establish_a_codex_login() {
+        let limits = serde_json::json!({"id": 2, "result": {}});
+        assert!(snapshot_from_messages(std::slice::from_ref(&limits)).is_err());
+        let empty = serde_json::json!({"id": 1, "result": {"account": {}}});
+        assert!(snapshot_from_messages(&[empty, limits.clone()]).is_err());
+        let account = serde_json::json!({"id": 1, "result": {"account": {"type": "chatgpt"}}});
+        assert!(snapshot_from_messages(&[account, limits]).is_ok());
     }
 
     #[test]

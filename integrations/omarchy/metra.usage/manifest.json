@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "metra.usage",
   "name": "Metra Usage",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "author": "Metra",
   "license": "MIT",
-  "description": "Cursor, Codex and Claude Code usage with a native hover panel.",
+  "description": "Usage for signed-in Cursor, Codex, Claude Code and Antigravity accounts in a native hover panel.",
   "kinds": ["service", "bar-widget"],
   "entryPoints": { "service": "Service.qml", "barWidget": "Widget.qml" },
   "barWidget": {

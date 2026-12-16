@@ -1,3 +1,4 @@
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
@@ -28,4 +29,9 @@ pub trait UsageProvider: Send + Sync {
     fn detect(&self) -> Detection;
     fn account_status(&self) -> ProviderSnapshot;
     fn refresh(&self) -> ProviderSnapshot;
+
+    /// Only launch an interactive sign-in for a provider that opts in.
+    fn login_executable(&self) -> Option<discovery::ResolvedExecutable> {
+        None
+    }
 }

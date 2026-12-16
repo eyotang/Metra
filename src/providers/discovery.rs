@@ -1,6 +1,6 @@
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fmt,
     path::{Path, PathBuf},
 };
@@ -13,6 +13,9 @@ use std::{
 };
 
 use crate::diagnostics;
+
+#[cfg(target_os = "macos")]
+use std::ffi::OsStr;
 
 use super::scrub_sensitive_child_environment;
 
@@ -480,7 +483,7 @@ fn marked_path_bytes<'a>(output: &'a [u8], marker: &[u8]) -> Option<&'a [u8]> {
 fn resolve_standard_commands_in_paths(
     path_entries: &[PathBuf],
 ) -> HashMap<String, ResolvedExecutable> {
-    ["cursor-agent", "agent", "codex", "claude"]
+    ["cursor-agent", "agent", "codex", "claude", "agy"]
         .into_iter()
         .filter_map(|name| {
             find_in_path_entries(&[name], path_entries).map(|path| {
@@ -498,7 +501,7 @@ fn resolve_standard_commands_via_login_shell() -> Option<HashMap<String, Resolve
     use std::{process::Stdio, thread};
 
     let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-    let script = r#"for n in cursor-agent agent codex claude; do p=$(command -v "$n" 2>/dev/null) && printf '%s\t%s\n' "$n" "$p"; done"#;
+    let script = r#"for n in cursor-agent agent codex claude agy; do p=$(command -v "$n" 2>/dev/null) && printf '%s\t%s\n' "$n" "$p"; done"#;
     let mut command = std::process::Command::new(shell);
     command
         .args(["-lc", script])

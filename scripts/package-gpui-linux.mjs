@@ -14,7 +14,7 @@ export function packageLinux({root,binary,version,destination,arch}) {
   copyFileSync(join(root,'LICENSE'),join(data,'usr/share/doc/metra/copyright'));
   writeFileSync(join(data,'usr/share/applications/metra.desktop'),'[Desktop Entry]\nType=Application\nName=Metra\nComment=AI coding usage monitor\nExec=metra\nIcon=metra\nTerminal=false\nCategories=Utility;\nStartupWMClass=dev.metra.desktop\n');
   const debArch={x64:'amd64',arm64:'arm64'}[arch];if(!debArch)throw Error(`Unsupported Debian architecture: ${arch}`);
-  writeFileSync(join(control,'control'),`Package: metra\nVersion: ${version}\nArchitecture: ${debArch}\nMaintainer: eyotang\nSection: utils\nPriority: optional\nInstalled-Size: ${Math.ceil(statSync(binary).size/1024)+128}\nDepends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libvulkan1\nDescription: Cursor, Codex and Claude Code usage monitor\n Native desktop companion built with GPUI.\n`);
+  writeFileSync(join(control,'control'),`Package: metra\nVersion: ${version}\nArchitecture: ${debArch}\nMaintainer: eyotang\nSection: utils\nPriority: optional\nInstalled-Size: ${Math.ceil(statSync(binary).size/1024)+128}\nDepends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libvulkan1\nDescription: Cursor, Codex, Claude Code and Antigravity usage monitor\n Native desktop companion built with GPUI.\n`);
   writeFileSync(join(directory,'debian-binary'),'2.0\n');
   run('tar',['--owner=0','--group=0','--numeric-owner','-czf',join(directory,'control.tar.gz'),'-C',control,'.']);
   run('tar',['--owner=0','--group=0','--numeric-owner','-czf',join(directory,'data.tar.gz'),'-C',data,'.']);

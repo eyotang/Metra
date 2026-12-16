@@ -34,7 +34,7 @@ struct Desktop {
     panel: Mutex<String>,
     peek: AtomicBool,
     dragging: AtomicBool,
-    login_running: AtomicBool,
+    login_running: Mutex<Option<Provider>>,
     refreshing_providers: AtomicU8,
     tray_cycle: AtomicUsize,
     #[cfg(feature = "desktop-smoke")]
@@ -59,7 +59,8 @@ struct DesktopPayload {
     version: &'static str,
     panel: String,
     peek: bool,
-    login_running: bool,
+    login_candidates: Vec<Provider>,
+    login_running: Option<Provider>,
     refreshing_providers: Vec<Provider>,
 }
 impl Desktop {
@@ -70,6 +71,7 @@ impl Desktop {
             &mut data.snapshot.cursor,
             &mut data.snapshot.codex,
             &mut data.snapshot.claude,
+            &mut data.snapshot.agy,
         ] {
             snapshot.message = snapshot
                 .message
@@ -80,6 +82,7 @@ impl Desktop {
             entries: status_bar::entries(&data.snapshot, &data.settings),
             locale: t.locale.into(),
             translations: t.catalog(),
+            login_candidates: data.snapshot.login_candidates(),
             data,
             palette: &BUBBLE_COLOR_PALETTE,
             update: self.updater.status(),
@@ -87,8 +90,8 @@ impl Desktop {
             version: env!("CARGO_PKG_VERSION"),
             panel: self.panel.lock().expect("panel mode").clone(),
             peek: self.peek.load(Ordering::Acquire),
-            login_running: self.login_running.load(Ordering::Acquire),
-            refreshing_providers: [Provider::Cursor, Provider::Codex, Provider::Claude]
+            login_running: *self.login_running.lock().expect("login lock"),
+            refreshing_providers: Provider::ALL
                 .into_iter()
                 .filter(|provider| {
                     self.refreshing_providers.load(Ordering::Acquire) & provider_mask(*provider)
@@ -116,6 +119,10 @@ fn update_tray(app: &AppHandle, cycle: usize) {
     }
 }
 
+fn bubble_size(peek: bool) -> LogicalSize<f64> {
+    LogicalSize::new(if peek { 32. } else { 56. }, 56.)
+}
+
 fn set_view_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
     if visible {
         window.show()
@@ -127,7 +134,7 @@ fn set_view_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
     if visible && window.label() == "bubble" {
         // Showing a WebView2 host can leave its child at the creation bounds.
         // Synchronize the child explicitly, even when the host size is unchanged.
-        let size = window.inner_size().map_err(|e| e.to_string())?;
+        let size = bubble_size(window.state::<Desktop>().peek.load(Ordering::Acquire));
         let webview: &tauri::Webview = window.as_ref();
         webview.set_size(size).map_err(|e| e.to_string())?;
     }
@@ -155,7 +162,6 @@ fn change_settings(app: &AppHandle, change: Change) -> Result<()> {
     let state = app.state::<Desktop>();
     let _guard = state.settings_gate.lock().map_err(|e| e.to_string())?;
     let previous = state.service.payload().settings;
-    change.validate(&previous)?;
     if matches!(change, Change::Display(DisplayMode::StatusBar))
         && app.tray_by_id("metra-status").is_none()
     {
@@ -203,6 +209,7 @@ fn provider_mask(provider: Provider) -> u8 {
         Provider::Cursor => 1,
         Provider::Codex => 2,
         Provider::Claude => 4,
+        Provider::Agy => 8,
     }
 }
 fn run_refresh(app: &AppHandle, recheck: bool) {
@@ -313,7 +320,7 @@ fn set_peek(app: &AppHandle, peek: bool, force: bool) -> Result<()> {
         work.clamp(p.x as f64, p.y as f64, 56. * scale, 56. * scale)
     };
     window
-        .set_size(LogicalSize::new(if peek { 32. } else { 56. }, 56.))
+        .set_size(bubble_size(peek))
         .map_err(|e| e.to_string())?;
     window
         .set_position(PhysicalPosition::new(x, y))
@@ -445,22 +452,19 @@ fn quit(app: AppHandle) {
 }
 
 #[tauri::command]
-async fn login_cursor(app: AppHandle) -> Result<()> {
+async fn login_provider(app: AppHandle, provider: Provider) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
-        if state.login_running.swap(true, Ordering::AcqRel) {
-            return Err("Cursor sign-in is already running".into());
+        {
+            let mut running = state.login_running.lock().expect("login lock");
+            if running.is_some() {
+                return Ok(());
+            }
+            *running = Some(provider);
         }
         publish(&app);
-        let result = crate::desktop_actions::login_cursor(
-            state.service.cursor_compat.load(Ordering::Acquire),
-        )
-        .map(|recheck| {
-            if recheck {
-                run_refresh(&app, true);
-            }
-        });
-        state.login_running.store(false, Ordering::Release);
+        let result = crate::desktop_actions::login_provider(&state.service, provider);
+        *state.login_running.lock().expect("login lock") = None;
         publish(&app);
         result
     })
@@ -535,13 +539,21 @@ pub(crate) fn tray_action(app: &AppHandle, id: &str) {
     tauri::async_runtime::spawn_blocking(move || report(&app, dispatch_tray_action(&app, &id)));
 }
 fn create_windows(app: &AppHandle) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let settings = state.service.payload().settings;
+    // WebView2 can paint the creation bounds before processing a resize of
+    // its hidden host. Start both at the requested width, including auto-dock.
+    let size = bubble_size(settings.bubble_snap_enabled);
+    state
+        .peek
+        .store(settings.bubble_snap_enabled, Ordering::Release);
     let bubble = WebviewWindowBuilder::new(
         app,
         "bubble",
         WebviewUrl::App("index.html?view=bubble".into()),
     )
     .title("Metra")
-    .inner_size(56., 56.)
+    .inner_size(size.width, size.height)
     .min_inner_size(32., 56.)
     .decorations(false)
     .transparent(true)
@@ -586,7 +598,6 @@ fn create_windows(app: &AppHandle) -> Result<()> {
             let _ = hide_panel(handle.clone());
         }
     });
-    let settings = app.state::<Desktop>().service.payload().settings;
     let monitors = bubble.available_monitors().map_err(|e| e.to_string())?;
     let saved = settings.bubble_position;
     let monitor = monitors
@@ -622,19 +633,18 @@ fn create_windows(app: &AppHandle) -> Result<()> {
             work.y + work.height - 64. * scale,
         ));
     let (x, y) = work.clamp(x, y, 56. * scale, 56. * scale);
+    let (x, y) = if settings.bubble_snap_enabled {
+        let (x, y, _) = work.dock(x as f64, y as f64, scale, true);
+        (x, y)
+    } else {
+        (x, y)
+    };
     bubble
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
-    // Windows can constrain the initial native window width during creation.
-    // Reapply the client size after positioning (and its DPI change), before
-    // showing it, so the first frame has the same bounds as hover expansion.
-    bubble
-        .set_size(LogicalSize::new(56., 56.))
-        .map_err(|e| e.to_string())?;
+    // Reapply the logical size after a possible DPI change on the saved display.
+    bubble.set_size(size).map_err(|e| e.to_string())?;
     save_position(app)?;
-    if settings.bubble_snap_enabled {
-        set_peek(app, true, true)?;
-    }
     if settings.display_mode == DisplayMode::Bubble || app.tray_by_id("metra-status").is_none() {
         set_view_visible(&bubble, true)?;
     }
@@ -677,7 +687,7 @@ fn run_desktop() -> Result<()> {
             panel: Mutex::new("details".into()),
             peek: AtomicBool::new(false),
             dragging: AtomicBool::new(false),
-            login_running: AtomicBool::new(false),
+            login_running: Mutex::new(None),
             refreshing_providers: AtomicU8::new(0),
             tray_cycle: AtomicUsize::new(0),
             #[cfg(feature = "desktop-smoke")]
@@ -698,7 +708,7 @@ fn run_desktop() -> Result<()> {
             open_panel,
             hide_panel,
             quit,
-            login_cursor,
+            login_provider,
             check_update,
             install_update
         ])

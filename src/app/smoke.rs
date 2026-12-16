@@ -93,19 +93,14 @@ fn exercise(app: &AppHandle) -> Result<serde_json::Value> {
     {
         let mut snapshot = state.service.snapshot.lock().map_err(|e| e.to_string())?;
         let snapshot = &mut *snapshot;
-        for data in [
-            &mut snapshot.cursor,
-            &mut snapshot.codex,
-            &mut snapshot.claude,
-        ] {
+        for data in [&mut snapshot.cursor, &mut snapshot.codex] {
             data.status = ProviderStatus::Available;
             data.quotas = vec![QuotaWindow::from_used_percent("Smoke", 37., None, None)];
         }
         snapshot.refreshing = false;
     }
     state.service.update_settings(|settings| {
-        settings.bubble_provider_order = vec![Provider::Codex, Provider::Cursor, Provider::Claude];
-        settings.bubble_visible_providers = vec![Provider::Codex, Provider::Cursor];
+        settings.bubble_provider_order = vec![Provider::Codex, Provider::Cursor];
         settings.bubble_percent_mode = BubblePercentMode::Used;
         settings.cursor_bubble_label = "CU".into();
     })?;

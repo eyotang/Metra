@@ -221,7 +221,13 @@ pub(super) fn start(
             std::env::var_os("METRA_CONFIG_DIR").is_some(),
             "Demo requires isolated configuration"
         );
+        use metra_lib::model::Provider;
         use metra_lib::model::{CostUsage, ProviderStatus, QuotaWindow, TokenUsage};
+        service
+            .settings
+            .lock()
+            .unwrap()
+            .import_providers(&Provider::ALL);
         let mut snapshot = service.snapshot.lock().unwrap();
         snapshot.refreshing = false;
         let captured = chrono::Utc::now();
@@ -277,6 +283,14 @@ pub(super) fn start(
             44.,
             Some(300),
             None,
+        )];
+        snapshot.agy.status = ProviderStatus::Available;
+        snapshot.agy.message = None;
+        snapshot.agy.quotas = vec![QuotaWindow::from_used_percent(
+            "Gemini · 5h",
+            27.,
+            Some(300),
+            Some(captured + chrono::Duration::hours(3)),
         )];
     }
     let t = I18n::new(service.payload().settings.ui_language);
@@ -498,16 +512,11 @@ pub(super) fn sync(cx: &mut App) {
     let entries = status_bar::entries(&data.snapshot, &data.settings);
     let runtime = cx.global_mut::<Runtime>();
     if let Some(tray) = &runtime._tray {
-        let summary = entries
-            .iter()
-            .map(status_bar::StatusEntry::headline)
-            .collect::<Vec<_>>()
-            .join(" | ");
         let update_title = update
             .as_ref()
             .map(|version| t.format("update.availableTitle", &[("version", version.clone())]));
         let title = update_title.as_deref().unwrap_or("Metra");
-        let _ = tray.set_tooltip(Some(format!("{title} · {summary}")));
+        let _ = tray.set_tooltip(Some(status_bar::tooltip(title, &entries)));
         let key = format!("{}:{mode:?}:{}", t.locale, update.as_deref().unwrap_or(""));
         if runtime.tray_menu_key != key {
             let menu = Menu::new();
@@ -539,7 +548,7 @@ pub(super) fn sync(cx: &mut App) {
         }
     }
     if let Some(tray) = &runtime._tray {
-        if mode == DisplayMode::StatusBar {
+        if mode == DisplayMode::StatusBar && !entries.is_empty() {
             let entry = entries.get(runtime.cycle % entries.len().max(1));
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
@@ -577,7 +586,8 @@ pub(super) fn sync(cx: &mut App) {
             cx.global_mut::<Runtime>().bubble = None;
         }
     }
-    if mode == DisplayMode::StatusBar && cx.global::<Runtime>().cycle_task.is_none() {
+    let rotate = mode == DisplayMode::StatusBar && entries.len() > 1;
+    if rotate && cx.global::<Runtime>().cycle_task.is_none() {
         let task = cx.spawn(async move |cx| {
             loop {
                 cx.background_executor()
@@ -590,7 +600,7 @@ pub(super) fn sync(cx: &mut App) {
             }
         });
         cx.global_mut::<Runtime>().cycle_task = Some(task);
-    } else if mode == DisplayMode::Bubble {
+    } else if !rotate {
         cx.global_mut::<Runtime>().cycle_task = None;
     }
 }
@@ -617,7 +627,7 @@ fn smoke(cx: &mut App) {
     let config = std::env::var_os("METRA_CONFIG_DIR")
         .expect("Native smoke requires isolated METRA_CONFIG_DIR");
     cx.spawn(async move |cx| {
-        use metra_lib::{model::Provider::{Claude, Codex, Cursor}, settings::{DisplayMode,UiLanguage},settings_change::Change};
+        use metra_lib::{model::Provider::{Agy, Claude, Codex, Cursor}, settings::{DisplayMode,UiLanguage},settings_change::Change};
         for phase in 0..27 {
             cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
             cx.update(|cx| {
@@ -626,6 +636,7 @@ fn smoke(cx: &mut App) {
                 match phase {
                     0=>{
                         assert!(cx.global::<Runtime>().bubble.is_some());
+                        assert!(dashboard.read(cx).service.payload().settings.bubble_snap_enabled);
                         #[cfg(target_os = "windows")]
                         cx.global::<Runtime>().bubble.unwrap().update(cx, |_,window,_| idle::check_windows_surface(window)).unwrap();
                         let panel=cx.global::<Runtime>().panel.unwrap();
@@ -735,30 +746,30 @@ fn smoke(cx: &mut App) {
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| {
                             let target = preferences::smoke::drag(window, cx, Codex, Cursor, false);
-                            assert_eq!(dashboard.read(cx).service.payload().settings.bubble_provider_order, [Cursor, Codex, Claude]);
+                            assert_eq!(dashboard.read(cx).service.payload().settings.bubble_provider_order, [Cursor, Codex, Claude, Agy]);
                             preferences::smoke::release(window, cx, target);
                         }).unwrap();
                     },
                     11=>{
-                        assert_eq!(dashboard.read(cx).service.store.load().bubble_provider_order, [Codex, Cursor, Claude]);
+                        assert_eq!(dashboard.read(cx).service.store.load().bubble_provider_order, [Codex, Cursor, Claude, Agy]);
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| {
                             let target = preferences::smoke::drag(window, cx, Codex, Claude, true);
                             smoke_key(window, cx, "escape");
                             preferences::smoke::release(window, cx, target);
                             assert!(cx.global::<Runtime>().panel.is_some(), "Escape must cancel the drag first");
-                            assert_eq!(dashboard.read(cx).service.payload().settings.bubble_provider_order, [Codex, Cursor, Claude]);
+                            assert_eq!(dashboard.read(cx).service.payload().settings.bubble_provider_order, [Codex, Cursor, Claude, Agy]);
                             let target = preferences::smoke::drag(window, cx, Codex, Claude, true);
                             preferences::smoke::release(window, cx, target);
                         }).unwrap();
                     },
                     12=>{
-                        assert_eq!(dashboard.read(cx).service.store.load().bubble_provider_order, [Cursor, Claude, Codex]);
+                        assert_eq!(dashboard.read(cx).service.store.load().bubble_provider_order, [Cursor, Claude, Codex, Agy]);
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         panel.update(cx, |_, window, cx| smoke_key(window, cx, "up")).unwrap();
                     },
                     13=>{
-                        assert_eq!(dashboard.read(cx).service.store.load().bubble_provider_order, [Cursor, Codex, Claude]);
+                        assert_eq!(dashboard.read(cx).service.store.load().bubble_provider_order, [Cursor, Codex, Claude, Agy]);
                         let panel = cx.global::<Runtime>().panel.unwrap();
                         dashboard.update(cx, |view, cx| view.finish_update_check(Some(panel), Default::default(), cx));
                         panel.update(cx, |_, window, cx| {
@@ -803,13 +814,13 @@ fn smoke(cx: &mut App) {
                             let expected = 300f64.min(work.height/scale-16.).max(160.);
                             assert!((f32::from(window.bounds().size.height) as f64-expected).abs()<=1., "Consent must resize the panel");
                             dashboard.update(cx, |view,cx| {
-                                view.refreshing = vec![Cursor, Claude];
+                                view.refreshing = vec![Cursor, Claude, Agy];
                                 view.navigate(Page::Details,window,cx);
                             });
                         }).unwrap();
                     },
                     19=>{
-                        assert_eq!(usage::RENDERED_REFRESHING.get(), [true, false, true]);
+                        assert_eq!(usage::RENDERED_REFRESHING.get(), [true, false, true, true]);
                         dashboard.update(cx, |view, cx| {
                             view.refreshing.retain(|provider| *provider == Cursor);
                             cx.notify();
@@ -817,13 +828,13 @@ fn smoke(cx: &mut App) {
                     },
                     20=>{
                         assert!(dashboard.read(cx).update_feedback.is_none(), "The up-to-date notice must expire");
-                        assert_eq!(usage::RENDERED_REFRESHING.get(), [true, false, false]);
+                        assert_eq!(usage::RENDERED_REFRESHING.get(), [true, false, false, false]);
                         dashboard.update(cx, |view, cx| {
                             view.refreshing.clear();
                             cx.notify();
                         });
                     },
-                    21=>assert_eq!(usage::RENDERED_REFRESHING.get(), [false; 3]),
+                    21=>assert_eq!(usage::RENDERED_REFRESHING.get(), [false; 4]),
                     22=>{
                         assert!(dashboard.read(cx).page == Page::Details);
                         assert!(cx.global::<Runtime>().panel.is_some());
@@ -952,7 +963,12 @@ fn migration_smoke(cx: &mut App) {
                 assert_eq!(saved.cursor_bubble_label, "CU");
                 assert_eq!(
                     saved.bubble_provider_order,
-                    vec![Provider::Codex, Provider::Cursor, Provider::Claude]
+                    vec![
+                        Provider::Codex,
+                        Provider::Cursor,
+                        Provider::Claude,
+                        Provider::Agy
+                    ]
                 );
                 assert_eq!(
                     saved.bubble_visible_providers,

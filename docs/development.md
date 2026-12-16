@@ -34,6 +34,27 @@ target/collector/release/metra --watch-json
 
 Watch mode accepts `refresh` lines on stdin and exits when stdin closes. See the [Omarchy integration](../integrations/omarchy/README.md).
 
+### Tool discovery
+
+At startup, Metra checks installation and sign-in for Cursor, Codex, Claude
+Code and Antigravity CLI (`agy`). In **Settings**, installed tools that require
+sign-in have a **Sign in** button next to their name. Complete sign-in in the
+window that opens. Metra checks again automatically. **Rescan tools** runs
+another check on demand.
+
+Only tools with a signed-in account appear in the dashboard, bubble and status
+bar. Metra adds each provider once and retains its order, label and color across
+sign-outs and reinstalls. Reading precise Cursor usage still requires explicit
+consent.
+
+Auto-dock is on by default. Turning it off in Settings keeps it off across
+restarts.
+
+For development, use `METRA_CURSOR_PATH`, `METRA_CODEX_PATH`,
+`METRA_CLAUDE_PATH` or `METRA_AGY_PATH` to point to a specific CLI executable.
+The Antigravity collector uses [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)
+in CLI 1.5.22 and later. Gemini API key sign-in does not support that command.
+
 ## Packaging and updates
 
 For local macOS installation, first run `npm run setup:local-signing` once, then build the `.app` and run `npm run install:local`. It backs up the previous app, preserves settings, clears extended attributes and verifies the local signature.

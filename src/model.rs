@@ -7,6 +7,20 @@ pub enum Provider {
     Cursor,
     Codex,
     Claude,
+    Agy,
+}
+
+impl Provider {
+    pub const ALL: [Self; 4] = [Self::Cursor, Self::Codex, Self::Claude, Self::Agy];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cursor => "Cursor",
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Agy => "Antigravity",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,5 +153,47 @@ pub struct DashboardSnapshot {
     pub cursor: ProviderSnapshot,
     pub codex: ProviderSnapshot,
     pub claude: ProviderSnapshot,
+    pub agy: ProviderSnapshot,
     pub refreshing: bool,
+}
+
+impl DashboardSnapshot {
+    /// A desktop-only Cursor install can start sign-in through the desktop app.
+    pub fn login_candidates(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|&id| {
+                matches!(
+                    (id, self.get(id).status),
+                    (_, ProviderStatus::NotLoggedIn)
+                        | (Provider::Cursor, ProviderStatus::DesktopInstalled)
+                )
+            })
+            .collect()
+    }
+
+    pub fn active_providers(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|&id| self.get(id).status == ProviderStatus::Available)
+            .collect()
+    }
+
+    pub fn get(&self, provider: Provider) -> &ProviderSnapshot {
+        match provider {
+            Provider::Cursor => &self.cursor,
+            Provider::Codex => &self.codex,
+            Provider::Claude => &self.claude,
+            Provider::Agy => &self.agy,
+        }
+    }
+
+    pub fn get_mut(&mut self, provider: Provider) -> &mut ProviderSnapshot {
+        match provider {
+            Provider::Cursor => &mut self.cursor,
+            Provider::Codex => &mut self.codex,
+            Provider::Claude => &mut self.claude,
+            Provider::Agy => &mut self.agy,
+        }
+    }
 }

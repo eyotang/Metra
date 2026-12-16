@@ -2,14 +2,13 @@
 function providers(payload) {
   if (!payload || !payload.snapshot) return []
   var settings = payload.settings || {}
-  var order = settings.bubbleProviderOrder || ["cursor", "codex", "claude"]
-  var visible = settings.bubbleVisibleProviders || order
-  return order.filter(function(id) { return visible.indexOf(id) >= 0 && payload.snapshot[id] })
+  var order = settings.bubbleProviderOrder || Object.keys(payload.snapshot)
+  return order.filter(function(id) { return payload.snapshot[id] && payload.snapshot[id].status === "available" })
     .map(function(id) { return payload.snapshot[id] })
 }
 
-function name(id) { return ({ cursor: "Cursor", codex: "Codex", claude: "Claude Code" })[id] || id }
-function letter(id) { return ({ cursor: "C", codex: "X", claude: "A" })[id] || "?" }
+function name(id) { return ({ cursor: "Cursor", codex: "Codex", claude: "Claude Code", agy: "Antigravity" })[id] || id }
+function letter(id) { return ({ cursor: "C", codex: "X", claude: "A", agy: "G" })[id] || "?" }
 
 function remaining(provider) {
   var values = (provider.quotas || []).map(function(q) { return q.remainingPercent })
