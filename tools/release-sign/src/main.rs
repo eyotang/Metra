@@ -10,7 +10,7 @@ fn main() -> Result<()> {
     );
     let encoded = Zeroizing::new(
         env::var("METRA_SIGNING_PRIVATE_KEY")
-            .context("METRA_SIGNING_PRIVATE_KEY is required to sign the Windows installer")?,
+            .context("METRA_SIGNING_PRIVATE_KEY is required to sign release packages")?,
     );
     let password = env::var("METRA_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
     let signature = sign_encoded(&encoded, password, fs::File::open(&artifact)?)?;

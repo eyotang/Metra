@@ -52,7 +52,9 @@ Use Settings to change the language, refresh interval or launch-at-startup. Clos
 
 Metra checks for updates at startup and daily while running. It reads its update manifest from `/metra/latest.json` on Cloudflare. If that request fails, it reads the same file from GitHub Releases. If both fail, Metra retries after 5, 10 and 20 minutes and respects any longer wait the server requests. After three failed retries, the next automatic check is 24 hours later.
 
-A dot on the floating bubble and a tray menu item indicate an available update. You can also choose **Check for updates** in the usage panel. If Metra is up to date, a message appears at the bottom of the panel for six seconds. The Windows x64 installed version can apply signed updates in Metra. The Windows portable version, macOS and Linux open the GitHub release page for manual installation.
+Background checks only announce new versions with a dot on the bubble, a tray menu item and a banner. Click **Check for updates** in the usage panel to download any available update immediately and see progress and speed in place. If Metra is up to date, a message appears at the bottom of the panel for six seconds.
+
+After signature verification, choose **Restart now** to update an installed copy of Metra on Windows x64. On macOS and Linux x64, choose **Open package** to open the DMG or DEB in Downloads and finish installation manually. On Windows x64 portable, **Show in folder** reveals the new EXE in Downloads. Choose **Cancel** to discard the update. If no signed package is available for your build, Metra opens the GitHub release page.
 
 [Linux setup](docs/linux.md) · [Omarchy widget](integrations/omarchy/README.md)
 

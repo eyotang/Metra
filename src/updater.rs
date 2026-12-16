@@ -1,5 +1,7 @@
-//! Release discovery and signed Windows installation, independent of the UI framework.
+//! Release discovery and signed package downloads, independent of the UI framework.
+mod package;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use package::{Staged, Target};
 use reqwest::{StatusCode, blocking::Response, header::HeaderMap};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,19 +17,29 @@ const GITHUB_FEED_URL: &str =
 const RELEASES_URL: &str = "https://github.com/eyotang/Metra/releases";
 const MAX_RELEASE_BYTES: u64 = 256 * 1024;
 const MAX_RELEASE_NOTES_CHARS: usize = 8192;
-#[cfg(any(windows, test))]
 const MAX_SIGNATURE_BYTES: usize = 4096;
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DownloadProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub speed: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
     pub version: Option<String>,
     pub notes: Option<String>,
     pub error: Option<String>,
     pub downloading: bool,
-    #[cfg(any(windows, test))]
+    pub progress: Option<DownloadProgress>,
+    pub ready: bool,
+    pub can_download: bool,
+    pub portable: bool,
     #[serde(skip)]
-    windows_signature: Option<String>,
+    package: Option<(Target, String)>,
 }
 
 #[derive(Debug)]
@@ -45,30 +57,38 @@ impl From<String> for CheckError {
     }
 }
 
-#[cfg(any(windows, test))]
 #[derive(Deserialize)]
-struct WindowsUpdate {
+struct Asset {
     url: String,
     signature: String,
 }
-#[cfg(any(windows, test))]
-#[derive(Deserialize)]
-struct Platforms {
-    #[serde(rename = "windows-x86_64")]
-    windows: Option<WindowsUpdate>,
-}
+
 #[derive(Deserialize)]
 struct UpdateManifest {
     version: String,
     notes: Option<String>,
-    #[cfg(any(windows, test))]
-    platforms: Platforms,
+    #[serde(default)]
+    platforms: std::collections::BTreeMap<String, serde_json::Value>,
 }
+
+#[derive(Default)]
+struct Operation {
+    retry_not_before: Option<Instant>,
+    staged: Option<Staged>,
+}
+
 #[derive(Default)]
 pub struct Updater {
     status: Mutex<UpdateStatus>,
-    // Held during the request so concurrent checks share one attempt and its cooldown.
-    retry_not_before: Mutex<Option<Instant>>,
+    // Serialize checking, downloading and applying without blocking status reads.
+    operation: Mutex<Operation>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Request {
+    Background,
+    Manual,
+    Download,
 }
 
 fn version(value: &str) -> Option<[u64; 3]> {
@@ -87,25 +107,31 @@ fn version(value: &str) -> Option<[u64; 3]> {
         .collect::<Option<Vec<_>>>()?;
     parts.try_into().ok()
 }
-fn parse_manifest(bytes: &[u8], current: &str) -> Result<UpdateStatus, String> {
-    let manifest: UpdateManifest =
+fn parse_manifest(
+    bytes: &[u8],
+    current: &str,
+    target: Option<Target>,
+) -> Result<UpdateStatus, String> {
+    let mut manifest: UpdateManifest =
         serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let available = version(&manifest.version).ok_or("Invalid release version")?;
     let current = version(current).ok_or("Invalid current version")?;
     if available <= current {
         return Ok(UpdateStatus::default());
     }
-    #[cfg(any(windows, test))]
-    let windows_signature = if let Some(installer) = manifest.platforms.windows {
-        let signature = installer.signature.trim();
-        if installer.url != windows_installer_url(&manifest.version)
+    let package = if let Some(target) = target
+        && let Some(value) = manifest.platforms.remove(target.key())
+    {
+        let asset: Asset = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let signature = asset.signature.trim();
+        if asset.url != target.url(&manifest.version)
             || signature.is_empty()
             || signature.len() > MAX_SIGNATURE_BYTES
         {
-            return Err("Invalid Windows installer in update manifest".into());
+            return Err("Invalid package in update manifest".into());
         }
         decode_signature(signature)?;
-        Some(signature.to_owned())
+        Some((target, signature.to_owned()))
     } else {
         None
     };
@@ -117,18 +143,15 @@ fn parse_manifest(bytes: &[u8], current: &str) -> Result<UpdateStatus, String> {
             .map(str::trim)
             .filter(|notes| !notes.is_empty())
             .map(|notes| notes.chars().take(MAX_RELEASE_NOTES_CHARS).collect()),
-        #[cfg(any(windows, test))]
-        windows_signature,
+        can_download: package.is_some(),
+        portable: target == Some(Target::Portable),
+        package,
         ..UpdateStatus::default()
     })
 }
 pub fn release_page(version: &str) -> Option<String> {
     self::version(version)?;
     Some(format!("{RELEASES_URL}/tag/v{version}"))
-}
-#[cfg(any(windows, test))]
-fn windows_installer_url(version: &str) -> String {
-    format!("{RELEASES_URL}/download/v{version}/Metra-{version}-windows-x64-setup.exe")
 }
 fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
@@ -157,15 +180,6 @@ fn read_body(response: Response, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-#[cfg(windows)]
-fn download(request: reqwest::blocking::RequestBuilder, limit: u64) -> Result<Vec<u8>, String> {
-    let response = request
-        .send()
-        .and_then(Response::error_for_status)
-        .map_err(|e| e.to_string())?;
-    read_body(response, limit)
-}
-
 fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     if !matches!(
         status,
@@ -188,7 +202,11 @@ fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, now: SystemTime) -> 
     retry_after.max(reset_wait)
 }
 
-fn fetch_manifest(url: &str, current: &str) -> Result<UpdateStatus, CheckError> {
+fn fetch_manifest(
+    url: &str,
+    current: &str,
+    target: Option<Target>,
+) -> Result<UpdateStatus, CheckError> {
     let response = client()?
         .get(url)
         .send()
@@ -201,7 +219,7 @@ fn fetch_manifest(url: &str, current: &str) -> Result<UpdateStatus, CheckError> 
         });
     }
     let bytes = read_body(response, MAX_RELEASE_BYTES)?;
-    parse_manifest(&bytes, current).map_err(CheckError::from)
+    parse_manifest(&bytes, current, target).map_err(CheckError::from)
 }
 
 impl Updater {
@@ -212,24 +230,88 @@ impl Updater {
         self.status.lock().expect("update status").clone()
     }
     pub fn rate_limit_wait(&self) -> Option<Duration> {
-        let deadline = *self.retry_not_before.try_lock().ok()?;
-        deadline?
+        let deadline = self.operation.try_lock().ok()?.retry_not_before?;
+        deadline
             .checked_duration_since(Instant::now())
             .filter(|wait| !wait.is_zero())
     }
     pub fn check(&self) {
-        self.check_with(CLOUDFLARE_FEED_URL, |url| {
-            fetch_manifest(url, env!("CARGO_PKG_VERSION"))
-        });
+        let _ = self.request(Request::Background, || {});
+    }
+    pub fn check_and_download(&self, changed: impl FnMut()) -> Result<(), String> {
+        self.request(Request::Manual, changed)
+    }
+    pub fn download(&self, changed: impl FnMut()) -> Result<(), String> {
+        self.request(Request::Download, changed)
+    }
+    fn request(&self, request: Request, changed: impl FnMut()) -> Result<(), String> {
+        self.request_with(
+            request,
+            CLOUDFLARE_FEED_URL,
+            |url| fetch_manifest(url, env!("CARGO_PKG_VERSION"), Target::current()),
+            package::download,
+            changed,
+        )
+    }
+    fn request_with(
+        &self,
+        request: Request,
+        primary: Option<&str>,
+        fetch: impl FnMut(&str) -> Result<UpdateStatus, CheckError>,
+        download: impl FnOnce(&str, &mut dyn FnMut(DownloadProgress)) -> Result<Vec<u8>, String>,
+        mut changed: impl FnMut(),
+    ) -> Result<(), String> {
+        let mut op = self
+            .operation
+            .try_lock()
+            .map_err(|_| "Update already in progress")?;
+        if op.staged.is_some() {
+            return Ok(());
+        }
+        if request != Request::Download {
+            self.check_with(&mut op.retry_not_before, primary, fetch);
+        }
+        let status = self.status();
+        if request == Request::Background {
+            return Ok(());
+        }
+        // A failed check may leave a previous offer visible. Never auto-download it.
+        if request == Request::Manual
+            && let Some(error) = status.error
+        {
+            return Err(error);
+        }
+        let Some(version) = status.version else {
+            return Ok(());
+        };
+        let Some((target, signature)) = status.package else {
+            return self.open_release();
+        };
+        {
+            let mut status = self.status.lock().expect("update status");
+            status.downloading = true;
+            status.error = None;
+        }
+        changed();
+        let result = download(&target.url(&version), &mut |progress| {
+            self.status.lock().expect("update status").progress = Some(progress);
+            changed();
+        })
+        .and_then(|bytes| Staged::new(&bytes, &signature, target, version));
+        let mut status = self.status.lock().expect("update status");
+        status.downloading = false;
+        status.progress = None;
+        status.error = result.as_ref().err().cloned();
+        op.staged = Some(result?);
+        status.ready = true;
+        Ok(())
     }
     fn check_with(
         &self,
+        retry_not_before: &mut Option<Instant>,
         primary: Option<&str>,
         mut fetch: impl FnMut(&str) -> Result<UpdateStatus, CheckError>,
     ) {
-        let Ok(mut retry_not_before) = self.retry_not_before.try_lock() else {
-            return;
-        };
         if retry_not_before.is_some_and(|deadline| deadline > Instant::now()) {
             return;
         }
@@ -248,7 +330,7 @@ impl Updater {
             None => request(GITHUB_FEED_URL),
         };
         match result {
-            Ok(mut release) => {
+            Ok(release) => {
                 crate::diagnostics::info(
                     if release.version.is_some() {
                         "updater.available"
@@ -261,9 +343,7 @@ impl Updater {
                         release.version.as_deref().unwrap_or("none")
                     ),
                 );
-                let mut status = self.status.lock().expect("update status");
-                release.downloading = status.downloading;
-                *status = release;
+                *self.status.lock().expect("update status") = release;
             }
             Err(error) => {
                 crate::diagnostics::warn("updater.check_failed", &error);
@@ -272,79 +352,42 @@ impl Updater {
         }
     }
     pub fn supports_install(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.status
-                .lock()
-                .expect("update status")
-                .windows_signature
-                .is_some()
-                && is_installed_windows_x64()
-        }
-        #[cfg(not(windows))]
-        false
+        matches!(
+            self.status.lock().expect("update status").package,
+            Some((Target::Windows, _))
+        )
     }
-    pub fn install_windows(&self) -> Result<(), String> {
-        #[cfg(not(windows))]
-        return Err("This distribution uses manual updates".into());
-        #[cfg(windows)]
+    pub fn open_release(&self) -> Result<(), String> {
+        let version = self.available_version().ok_or("No update available")?;
+        crate::desktop_actions::open_url(&release_page(&version).ok_or("Invalid version")?)
+    }
+    pub fn cancel(&self) {
+        if let Ok(mut op) = self.operation.try_lock()
+            && op.staged.take().is_some()
         {
-            if !is_installed_windows_x64() {
-                return Err("Portable installations use manual updates".into());
+            *self.status.lock().expect("update status") = UpdateStatus::default();
+        }
+    }
+    /// Returns true only when the signed installer has taken over and Metra must exit.
+    pub fn apply(&self) -> Result<bool, String> {
+        let mut op = self
+            .operation
+            .try_lock()
+            .map_err(|_| "Update already in progress")?;
+        let staged = op.staged.as_mut().ok_or("No verified update ready")?;
+        let result = staged.apply();
+        let mut status = self.status.lock().expect("update status");
+        match &result {
+            Ok(_) => {
+                op.staged = None;
+                *status = UpdateStatus::default();
             }
-            let (version, signature) = {
-                let mut status = self.status.lock().map_err(|_| "Update state unavailable")?;
-                if status.downloading {
-                    return Err("Update already in progress".into());
-                }
-                let version = status.version.clone().ok_or("No update available")?;
-                let signature = status
-                    .windows_signature
-                    .clone()
-                    .ok_or("No signed installer for this release")?;
-                status.downloading = true;
-                (version, signature)
-            };
-            let result = (|| {
-                let bytes = download(
-                    client()?
-                        .get(windows_installer_url(&version))
-                        .timeout(Duration::from_secs(300)),
-                    MAX_DOWNLOAD_BYTES,
-                )?;
-                verify_artifact(&bytes, &signature)?;
-                let directory = tempfile::Builder::new()
-                    .prefix("metra-update-")
-                    .tempdir()
-                    .map_err(|error| error.to_string())?;
-                let installer = directory.path().join("Metra-setup.exe");
-                std::fs::write(&installer, bytes).map_err(|error| error.to_string())?;
-                let mut command = std::process::Command::new(&installer);
-                crate::providers::scrub_sensitive_child_environment(&mut command);
-                command
-                    .args(["/S", "/NS"])
-                    .spawn()
-                    .map_err(|error| error.to_string())?;
-                // The installer owns its staged files until it finishes after this process exits.
-                let _ = directory.keep();
-                Ok(())
-            })();
-            let mut status = self.status.lock().map_err(|_| "Update state unavailable")?;
-            status.downloading = false;
-            status.error = result.as_ref().err().cloned();
-            result
+            Err(error) => status.error = Some(error.clone()),
         }
+        result
     }
 }
-#[cfg(windows)]
-fn is_installed_windows_x64() -> bool {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        return false;
-    };
-    let expected = std::path::PathBuf::from(local).join("Metra");
-    cfg!(target_arch = "x86_64")
-        && std::env::current_exe().is_ok_and(|path| path.parent() == Some(expected.as_path()))
-}
+
 fn decode_signature(encoded: &str) -> Result<minisign_verify::Signature, String> {
     let raw = STANDARD
         .decode(encoded.trim())
@@ -413,18 +456,30 @@ mod tests {
     #[test]
     fn a_check_during_the_servers_wait_reuses_the_error_without_a_request() {
         let updater = Updater::default();
-        updater.check_with(None, |url| {
-            assert_eq!(url, GITHUB_FEED_URL);
-            Err(CheckError {
-                message: "rate limited".into(),
-                retry_not_before: Some(Instant::now() + Duration::from_secs(3600)),
-            })
-        });
-        updater.check_with(None, |_| panic!("request sent before the reset"));
+        updater.check_with(
+            &mut updater.operation.lock().unwrap().retry_not_before,
+            None,
+            |url| {
+                assert_eq!(url, GITHUB_FEED_URL);
+                Err(CheckError {
+                    message: "rate limited".into(),
+                    retry_not_before: Some(Instant::now() + Duration::from_secs(3600)),
+                })
+            },
+        );
+        updater.check_with(
+            &mut updater.operation.lock().unwrap().retry_not_before,
+            None,
+            |_| panic!("request sent before the reset"),
+        );
         assert_eq!(updater.status().error.as_deref(), Some("rate limited"));
 
-        *updater.retry_not_before.lock().unwrap() = Some(Instant::now());
-        updater.check_with(None, |_| Ok(UpdateStatus::default()));
+        updater.operation.lock().unwrap().retry_not_before = Some(Instant::now());
+        updater.check_with(
+            &mut updater.operation.lock().unwrap().retry_not_before,
+            None,
+            |_| Ok(UpdateStatus::default()),
+        );
         assert!(updater.status().error.is_none());
         assert!(updater.rate_limit_wait().is_none());
     }
@@ -434,42 +489,60 @@ mod tests {
         let primary = "https://updates.example.org/latest.json";
         let updater = Updater::default();
         let mut requests = Vec::new();
-        updater.check_with(Some(primary), |url| {
-            requests.push(url.to_owned());
-            Ok(UpdateStatus::default())
-        });
+        updater.check_with(
+            &mut updater.operation.lock().unwrap().retry_not_before,
+            Some(primary),
+            |url| {
+                requests.push(url.to_owned());
+                Ok(UpdateStatus::default())
+            },
+        );
         assert_eq!(requests, [primary]);
 
         requests.clear();
-        updater.check_with(Some(primary), |url| {
-            requests.push(url.to_owned());
-            if url == primary {
-                return Err(CheckError {
-                    message: "primary rate limited".into(),
-                    retry_not_before: Some(Instant::now() + Duration::from_secs(300)),
-                });
-            }
-            parse_manifest(br#"{"version":"1.0.0","platforms":{}}"#, "0.6.8").map_err(Into::into)
-        });
+        updater.check_with(
+            &mut updater.operation.lock().unwrap().retry_not_before,
+            Some(primary),
+            |url| {
+                requests.push(url.to_owned());
+                if url == primary {
+                    return Err(CheckError {
+                        message: "primary rate limited".into(),
+                        retry_not_before: Some(Instant::now() + Duration::from_secs(300)),
+                    });
+                }
+                parse_manifest(
+                    br#"{"version":"1.0.0","platforms":{}}"#,
+                    "0.6.8",
+                    Target::current(),
+                )
+                .map_err(Into::into)
+            },
+        );
         assert_eq!(requests, [primary, GITHUB_FEED_URL]);
         assert_eq!(updater.available_version().as_deref(), Some("1.0.0"));
         assert!(updater.status().error.is_none());
-        updater.check_with(Some(primary), |_| panic!("ignored the primary cooldown"));
+        updater.check_with(
+            &mut updater.operation.lock().unwrap().retry_not_before,
+            Some(primary),
+            |_| panic!("ignored the primary cooldown"),
+        );
     }
 
     #[test]
     #[ignore = "requires access to the official release endpoint using the host network configuration"]
     fn official_update_endpoint_is_reachable() {
-        let status = fetch_manifest(GITHUB_FEED_URL, "0.0.0").unwrap();
+        let status = fetch_manifest(GITHUB_FEED_URL, "0.0.0", Some(Target::Windows)).unwrap();
         assert!(status.version.is_some());
-        assert!(status.windows_signature.is_some());
+        assert!(status.can_download);
     }
 
     #[test]
     fn only_new_stable_versions_are_offered() {
         let mut stable = manifest("0.5.10");
-        let parse =
-            |value: &serde_json::Value| parse_manifest(value.to_string().as_bytes(), "0.5.9");
+        let parse = |value: &serde_json::Value| {
+            parse_manifest(value.to_string().as_bytes(), "0.5.9", Target::current())
+        };
         let status = parse(&stable).unwrap();
         assert_eq!(status.version.as_deref(), Some("0.5.10"));
         assert_eq!(status.notes.as_deref(), Some("Changes"));
@@ -483,13 +556,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn in_app_install_requires_a_signature_and_the_expected_tagged_installer() {
+    fn test_feed(target: Target) -> serde_json::Value {
+        // Valid envelope, but not a valid signature for any real package.
         let mut feed = manifest("0.6.1");
-        let parse =
-            |value: &serde_json::Value| parse_manifest(value.to_string().as_bytes(), "0.6.0");
-        assert!(parse(&feed).unwrap().windows_signature.is_none());
-        // A syntactically valid Minisign envelope. Installation independently verifies the binary.
         let mut packet = [0u8; 74];
         packet[..2].copy_from_slice(b"ED");
         let signature = STANDARD.encode(format!(
@@ -497,17 +566,138 @@ mod tests {
             STANDARD.encode(packet),
             STANDARD.encode([0u8; 64])
         ));
-        feed["platforms"]["windows-x86_64"] =
-            json!({"url": windows_installer_url("0.6.1"), "signature": signature});
-        assert_eq!(
-            parse(&feed).unwrap().windows_signature.as_deref(),
-            Some(signature.as_str())
+        feed["platforms"][target.key()] =
+            json!({"url": target.url("0.6.1"), "signature": signature});
+        feed
+    }
+
+    #[test]
+    fn only_a_signed_package_for_this_target_and_exact_tag_is_accepted() {
+        for target in [
+            Target::Windows,
+            Target::Portable,
+            Target::Mac,
+            Target::Linux,
+        ] {
+            let parse = |value: &serde_json::Value| {
+                parse_manifest(value.to_string().as_bytes(), "0.6.0", Some(target))
+            };
+            assert!(!parse(&manifest("0.6.1")).unwrap().can_download);
+            let mut feed = test_feed(target);
+            let status = parse(&feed).unwrap();
+            assert!(status.can_download);
+            assert_eq!(status.portable, target == Target::Portable);
+            let payload = serde_json::to_value(&status).unwrap();
+            assert_eq!(payload["canDownload"], true);
+            assert!(payload.get("package").is_none());
+            feed["platforms"][target.key()]["url"] = json!(target.url("0.6.2"));
+            assert!(parse(&feed).is_err());
+            feed["platforms"][target.key()]["url"] = json!(target.url("0.6.1"));
+            feed["platforms"][target.key()]["signature"] = json!("invalid");
+            assert!(parse(&feed).is_err());
+        }
+        let legacy = test_feed(Target::Windows).to_string();
+        for target in [
+            Some(Target::Portable),
+            Some(Target::Linux),
+            Some(Target::Mac),
+            None,
+        ] {
+            let status = parse_manifest(legacy.as_bytes(), "0.6.0", target).unwrap();
+            assert_eq!(status.version.as_deref(), Some("0.6.1"));
+            assert!(!status.can_download);
+        }
+    }
+
+    #[test]
+    fn manual_check_downloads_immediately_and_rejects_unverified_bytes() {
+        let updater = Updater::default();
+        let target = Target::Mac;
+        let mut requests = Vec::new();
+        let mut samples = Vec::new();
+        let result = updater.request_with(
+            Request::Manual,
+            None,
+            |url| {
+                requests.push(url.to_owned());
+                parse_manifest(
+                    test_feed(target).to_string().as_bytes(),
+                    "0.6.0",
+                    Some(target),
+                )
+                .map_err(Into::into)
+            },
+            |url, progress| {
+                assert_eq!(url, target.url("0.6.1"));
+                assert!(updater.status().downloading);
+                assert!(
+                    updater
+                        .download(|| panic!("a second transfer started"))
+                        .is_err()
+                );
+                progress(DownloadProgress {
+                    downloaded: 50,
+                    total: Some(100),
+                    speed: 10,
+                });
+                Ok(b"invalid".to_vec())
+            },
+            || samples.push(updater.status().progress),
         );
-        feed["platforms"]["windows-x86_64"]["url"] = json!(windows_installer_url("0.6.2"));
-        assert!(parse(&feed).is_err());
-        feed["platforms"]["windows-x86_64"]["url"] = json!(windows_installer_url("0.6.1"));
-        feed["platforms"]["windows-x86_64"]["signature"] = json!("invalid");
-        assert!(parse(&feed).is_err());
+        assert!(result.is_err());
+        assert_eq!(requests, [GITHUB_FEED_URL]);
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[1].unwrap().downloaded, 50);
+        let status = updater.status();
+        assert!(!status.ready && !status.downloading && status.progress.is_none());
+        assert!(status.error.is_some());
+        assert!(updater.apply().is_err());
+    }
+
+    #[test]
+    fn background_checks_current_versions_and_failed_rechecks_never_download() {
+        let updater = Updater::default();
+        let target = Target::Windows;
+        let no_download =
+            |_: &str, _: &mut dyn FnMut(DownloadProgress)| panic!("unexpected download");
+        updater
+            .request_with(
+                Request::Background,
+                None,
+                |_| {
+                    parse_manifest(
+                        test_feed(target).to_string().as_bytes(),
+                        "0.6.0",
+                        Some(target),
+                    )
+                    .map_err(Into::into)
+                },
+                no_download,
+                || panic!("background check emitted progress"),
+            )
+            .unwrap();
+        assert!(updater.supports_install());
+        assert!(
+            updater
+                .request_with(
+                    Request::Manual,
+                    None,
+                    |_| Err(String::from("offline").into()),
+                    no_download,
+                    || {},
+                )
+                .is_err()
+        );
+        updater
+            .request_with(
+                Request::Manual,
+                None,
+                |_| Ok(UpdateStatus::default()),
+                no_download,
+                || {},
+            )
+            .unwrap();
+        assert!(updater.available_version().is_none());
     }
 
     #[test]

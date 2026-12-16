@@ -250,6 +250,26 @@ nav {
   white-space:pre-line;
   overflow-wrap:anywhere
 }
+.inline-update {
+  flex:none;
+  max-height:40%;
+  overflow:auto;
+  padding:11px 16px;
+  border-top:1px solid #b6a0ff42;
+  background:#b6a0ff0b;
+  font-variant-numeric:tabular-nums
+}
+.inline-update strong { color:#d3c7ff; }
+.inline-update .line { flex-wrap:wrap; }
+.inline-update .actions { margin-top:7px; }
+.inline-update .stale { line-height:1.6; }
+.inline-update wa-progress-bar {
+  display:block;
+  margin:7px 0 4px;
+  --track-height:4px;
+  --track-color:#ffffff17;
+  --indicator-color:var(--accent)
+}
 .setting {
   display:flex;
   align-items:center;

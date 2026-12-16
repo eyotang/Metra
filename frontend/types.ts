@@ -19,7 +19,11 @@ export interface Payload {
   refreshingProviders: Provider[];
   snapshot: Record<Provider, Snapshot> & { refreshing: boolean };
   settings: Settings; entries: Entry[]; locale: string; translations: Record<string, string>; palette: string[];
-  update: { version: string | null; notes: string | null; error: string | null; downloading: boolean };
+  update: {
+    version: string | null; notes: string | null; error: string | null;
+    canDownload: boolean; portable: boolean; downloading: boolean; ready: boolean;
+    progress: { downloaded: number; total: number | null; speed: number } | null;
+  };
   canInstall: boolean; version: string; panel: 'details' | 'settings' | 'consent'; peek: boolean;
   loginCandidates: Provider[]; loginRunning: Provider | null;
 }

@@ -1,5 +1,4 @@
 //! Tauri desktop shell. Collectors and persisted settings remain UI-independent.
-use crate::desktop_actions::open_url;
 use crate::settings_change::Change;
 use crate::{
     diagnostics,
@@ -520,36 +519,59 @@ async fn login_provider(app: AppHandle, provider: Provider) -> Result<()> {
     .await
     .map_err(|e| e.to_string())?
 }
-#[tauri::command]
-async fn check_update(app: AppHandle) -> Result<()> {
+async fn start_download(app: AppHandle, check_first: bool) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
-        state.updater.check();
+        // Progress doesn't need a tray redraw or the complete usage snapshot.
+        let progress = || {
+            let _ = app.emit_to("panel", "metra-update", state.updater.status());
+        };
+        let result = if check_first {
+            state.updater.check_and_download(progress)
+        } else {
+            state.updater.download(progress)
+        };
         publish(&app);
-        state.updater.status().error.map_or(Ok(()), Err)
+        result
     })
     .await
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn check_update(app: AppHandle) -> Result<()> {
+    start_download(app, true).await
+}
+#[tauri::command]
+async fn download_update(app: AppHandle) -> Result<()> {
+    start_download(app, false).await
+}
+#[tauri::command]
 async fn install_update(app: AppHandle) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Desktop>();
-        if state.updater.supports_install() {
-            state.updater.install_windows()?;
+        let result = app.state::<Desktop>().updater.apply();
+        publish(&app);
+        if result? {
             app.exit(0);
-            Ok(())
-        } else {
-            let version = state
-                .updater
-                .status()
-                .version
-                .ok_or("No update available")?;
-            open_url(&crate::updater::release_page(&version).ok_or("Invalid version")?)
         }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn cancel_update(app: AppHandle) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Desktop>().updater.cancel();
+        publish(&app);
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn open_update_release(app: AppHandle) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().updater.open_release())
+        .await
+        .map_err(|e| e.to_string())?
 }
 fn dispatch_tray_action(app: &AppHandle, id: &str) -> Result<()> {
     match id {
@@ -760,7 +782,10 @@ fn run_desktop() -> Result<()> {
             quit,
             login_provider,
             check_update,
-            install_update
+            download_update,
+            install_update,
+            cancel_update,
+            open_update_release
         ])
         .setup(move |app| {
             // System menus must follow the OS; only overlay windows use a dark appearance.
@@ -815,8 +840,10 @@ fn run_desktop() -> Result<()> {
                     {
                         last_update = Some(Instant::now());
                         let app = handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = check_update(app).await;
+                        tauri::async_runtime::spawn_blocking(move || {
+                            // Scheduled checks only notify, never download or open a browser.
+                            app.state::<Desktop>().updater.check();
+                            publish(&app);
                         });
                     }
                 }

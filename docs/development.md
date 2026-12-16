@@ -111,11 +111,22 @@ The GitHub `release` environment accepts only `v*` tags. GitHub rejects deployme
 
 After GitHub publishes the signed packages, `update-feed.yml` downloads the latest stable release’s `latest.json`. It checks the asset's SHA-256 digest and version, then commits the exact file to `metra/latest.json` on the `main` branch of [eyotang/app-update](https://github.com/eyotang/app-update). If another application pushes first, the workflow retries on the latest commit. Identical files produce no commit.
 
-Metra checks for a newer stable version with one HTTPS GET for `latest.json` on Cloudflare Workers Static Assets. If the file is unavailable or invalid, it requests the same asset from the latest public GitHub Release. The manifest contains the version, release notes and the Windows x64 installer signature. When the user accepts an update, the installed Windows app downloads the installer from the matching GitHub tag, verifies it with the embedded Minisign public key, and launches NSIS with `/S /NS`. Windows portable, macOS and Linux open the release page for manual installation.
+Metra checks for a newer stable version with one HTTPS GET for `latest.json` on Cloudflare Workers Static Assets. If the file is unavailable or invalid, it requests the same asset from the latest public GitHub Release. The manifest contains the version, release notes and a URL and Minisign signature for each supported package.
+
+Background checks only show a bubble dot, tray menu item and banner. **Check for updates** in the usage panel starts downloading the matching package from the GitHub tag as soon as it finds a newer version. The panel shows progress and speed, or a six-second notice if Metra is current. If the build has no matching signed package, Metra opens the GitHub release page.
+
+Metra verifies the download with its embedded Minisign public key. Users can cancel and discard the update or continue in the same panel.
+
+| Manifest platform | Package | Action after verification |
+| --- | --- | --- |
+| `windows-x86_64` | Windows x64 installer | **Restart now** launches NSIS with `/S /NS`. The installer restarts Metra. |
+| `windows-x86_64-portable` | Portable EXE | **Show in folder** reveals the new executable in Downloads. |
+| `darwin-universal` | Universal DMG | **Open package** opens the disk image from Downloads for manual installation. |
+| `linux-x86_64` | Debian package | **Open package** opens the DEB from Downloads for manual installation. |
 
 The native app retries failed checks after 5, 10 and 20 minutes, then waits 24 hours. A successful check restores the daily schedule. Manual failures during a retry sequence or the 24-hour wait after exhaustion leave the pending timer in place. For a 403 or 429 response from either host, the updater observes `Retry-After` in seconds and, when `X-RateLimit-Remaining` is zero, `X-RateLimit-Reset`.
 
-The standalone `tools/release-sign` reads `METRA_SIGNING_PRIVATE_KEY` and the optional `METRA_SIGNING_PRIVATE_KEY_PASSWORD`. Release CI uses the existing signing key and publishes both `latest.json` and the detached Windows `.sig` for compatibility with installed clients.
+The standalone `tools/release-sign` reads `METRA_SIGNING_PRIVATE_KEY` and the optional `METRA_SIGNING_PRIVATE_KEY_PASSWORD`. Release CI signs all four packages and verifies each signature against the embedded key. It passes the three additional signatures to `scripts/generate-latest-json.mjs` via `--signatures-dir`. Only the Windows installer retains a public detached `.sig` alongside `latest.json` for compatibility with installed clients.
 
 The Metra `release` environment needs a credential that can push to `eyotang/app-update`. Configure `APP_UPDATE_TOKEN` with **Contents** read and write access to that repository or `APP_UPDATE_DEPLOY_KEY` with the private half of a dedicated writable deploy key. Each application publishes only its own directory.
 

@@ -114,7 +114,7 @@ function readSignature(path) {
   return signature;
 }
 
-export function buildLatestManifest({ assetsDir, repository, tag, pubDate, version }) {
+export function buildLatestManifest({ assetsDir, signaturesDir, repository, tag, pubDate, version }) {
   assertRepository(repository);
   assertTag(tag, version);
   const normalizedPubDate = parseRfc3339(pubDate);
@@ -127,21 +127,29 @@ export function buildLatestManifest({ assetsDir, repository, tag, pubDate, versi
   }
   assertReleaseAssets(assetsDir, names, manifestExists);
 
-  const windowsUpdate = {
-    signature: readSignature(join(assetsDir, names.windowsInstallerSignature)),
-    url: releaseDownloadUrl(repository, tag, names.windowsInstaller),
+  const update = (filename, directory) => ({
+    signature: readSignature(join(directory, `${filename}.sig`)),
+    url: releaseDownloadUrl(repository, tag, filename),
+  });
+  const platforms = {
+    "windows-x86_64": update(names.windowsInstaller, assetsDir),
   };
+  // Older releases only published a signature for the Windows installer.
+  // CI supplies the directory and requires all three additional signatures.
+  if (signaturesDir !== undefined) {
+    platforms["windows-x86_64-portable"] = update(names.windowsPortable, signaturesDir);
+    platforms["darwin-universal"] = update(names.macDmg, signaturesDir);
+    platforms["linux-x86_64"] = update(names.linuxDeb, signaturesDir);
+  }
 
   return {
     version,
     pub_date: normalizedPubDate,
-    platforms: {
-      "windows-x86_64": windowsUpdate,
-    },
+    platforms,
   };
 }
 
-export function generateLatestJson({ assetsDir, output, repository, tag, pubDate, root = projectRoot }) {
+export function generateLatestJson({ assetsDir, signaturesDir, output, repository, tag, pubDate, root = projectRoot }) {
   const version = readReleaseVersion(root);
   const outputPath = resolve(output);
   const normalizedAssetsDir = resolve(assetsDir);
@@ -161,6 +169,7 @@ export function generateLatestJson({ assetsDir, output, repository, tag, pubDate
 
   const manifest = buildLatestManifest({
     assetsDir: normalizedAssetsDir,
+    signaturesDir,
     repository,
     tag,
     pubDate,
@@ -179,7 +188,7 @@ function parseArguments(argv) {
       throw new Error(`Unexpected positional argument: ${argument}`);
     }
     const key = argument.slice(2);
-    if (!new Set(["assets-dir", "output", "repository", "tag", "pub-date"]).has(key)) {
+    if (!new Set(["assets-dir", "signatures-dir", "output", "repository", "tag", "pub-date"]).has(key)) {
       throw new Error(`Unknown option: ${argument}`);
     }
     const value = argv[index + 1];
@@ -204,6 +213,7 @@ function main() {
   const options = parseArguments(process.argv.slice(2));
   const result = generateLatestJson({
     assetsDir: options["assets-dir"],
+    signaturesDir: options["signatures-dir"],
     output: options.output,
     repository: options.repository,
     tag: options.tag,

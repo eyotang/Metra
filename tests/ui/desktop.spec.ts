@@ -19,7 +19,7 @@ const fixture: Payload = {
   settings: { displayMode: 'bubble', refreshMinutes: 5, autostart: false, cursorCompatEnabled: false, bubbleSnapEnabled: true, bubblePercentMode: 'remaining', uiLanguage: 'en', bubbleProviderOrder: ['cursor', 'codex', 'claude'], bubbleVisibleProviders: ['cursor', 'codex', 'claude'], cursorBubbleLabel: 'C', codexBubbleLabel: 'X', claudeBubbleLabel: 'A', agyBubbleLabel: 'G', cursorBubbleColor: '#9c83ff', codexBubbleColor: '#4bd8c0', claudeBubbleColor: '#e99068', agyBubbleColor: '#7698ee' },
   entries: [{ provider: 'cursor', label: 'C', value: 77, stale: false, color: '#9c83ff' }, { provider: 'codex', label: 'X', value: 70, stale: true, color: '#4bd8c0' }, { provider: 'claude', label: 'A', value: null, stale: false, color: '#e99068' }],
   locale: 'en', translations: en, palette: ['#9c83ff', '#4bd8c0', '#e99068', '#ff6b6b'],
-  update: { version: '0.5.0', notes: 'A newer release', error: null, downloading: false },
+  update: { version: '0.5.0', notes: 'A newer release', error: null, canDownload: true, portable: false, downloading: false, progress: null, ready: false },
   canInstall: false, version: '0.4.1', panel: 'details', peek: false, loginRunning: null, loginCandidates: [],
 };
 function providerSettings(order: Provider[], visible = [...order]) {
@@ -30,6 +30,7 @@ interface UsageFixtureWindow extends Window {
   fixture: Payload;
   visibility(visible: boolean, target?: 'bubble' | 'panel'): void;
   publish(): void;
+  progress(): void;
 }
 async function setup(page: Page, overrides: Partial<Payload> = {}, visible = true) {
   await page.addInitScript(({ initial, catalogs, visible }) => {
@@ -45,6 +46,7 @@ async function setup(page: Page, overrides: Partial<Payload> = {}, visible = tru
       });
     };
     w.publish = () => listeners.get('metra-state')?.forEach(({ id }) => callbacks.get(id)({ payload: structuredClone(w.fixture) }));
+    w.progress = () => listeners.get('metra-update')?.forEach(({ id }) => callbacks.get(id)({ payload: structuredClone(w.fixture.update) }));
     w.__TAURI_INTERNALS__ = {
       transformCallback: (fn: Function) => { const id = next++; callbacks.set(id, fn); return id; },
       invoke: async (cmd: string, args: any = {}) => {
@@ -59,6 +61,9 @@ async function setup(page: Page, overrides: Partial<Payload> = {}, visible = tru
         if (cmd === 'get_state') return structuredClone(w.fixture);
         if (cmd === 'get_view_visible') return w.viewVisible;
         if (cmd === 'open_panel') w.fixture.panel = args.mode;
+        if (cmd === 'cancel_update') Object.assign(w.fixture.update, {
+          version: null, notes: null, error: null, ready: false, portable: false, canDownload: false,
+        });
         if (cmd === 'bubble_hover') w.fixture.peek = !args.hovered && w.fixture.settings.bubbleSnapEnabled;
         if (cmd === 'change_setting') {
           const { kind, value } = args.change; const s = w.fixture.settings;
@@ -587,6 +592,89 @@ test('update card stays beneath the title while usage scrolls',async({page})=>{
   await page.locator('.scroll').evaluate(el=>el.scrollTop=el.scrollHeight);
   await expect(banner).toBeVisible();
   const after=await banner.boundingBox(); expect(after!.y).toBe(before!.y);
+});
+
+test('one manual check starts the download and exposes progress and restart at the bottom', async ({ page }) => {
+  await setup(page, { update: { ...fixture.update, version: null }, canInstall: true });
+  await page.goto('/?view=panel');
+  await page.evaluate(() => { (window as any).hold = 'check_update'; });
+  const check = page.locator('[data-action=check-update]');
+  await check.click();
+  await expect(check).toHaveAttribute('disabled', '');
+  await page.evaluate(() => {
+    const w = window as UsageFixtureWindow;
+    Object.assign(w.fixture.update, { version: '0.5.0', downloading: true,
+      progress: { downloaded: 34_600_000, total: 45_400_000, speed: 2_300_000 } });
+    w.progress();
+  });
+  const inline = page.locator('.inline-update');
+  await expect(inline).toBeInViewport();
+  await expect(inline).toContainText('Downloading Metra 0.5.0');
+  await expect(inline).toContainText('76% complete · 34.6 MB / 45.4 MB · 2.3 MB/s');
+  await expect(inline.locator('wa-progress-bar')).toHaveAttribute('value', '76');
+  await expect(page.locator('.panel > .update, [data-action=check-update], [data-action=install]')).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('update-download.png') });
+  await page.getByRole('button', { name: en['update.openRelease'] }).click();
+  expect(await page.evaluate(() => (window as any).calls.filter((c: any) => c.cmd.includes('update')).map((c: any) => c.cmd)))
+    .toEqual(['check_update', 'open_update_release']);
+  await page.evaluate(() => {
+    const w = window as any;
+    Object.assign(w.fixture.update, { downloading: false, progress: null, ready: true });
+    w.releaseTask();
+  });
+  await expect(inline).toContainText('Metra 0.5.0 downloaded');
+  await expect(page.getByRole('button', { name: en['common.cancel'] })).toBeInViewport();
+  await page.screenshot({ path: test.info().outputPath('update-ready.png') });
+  await page.getByRole('button', { name: en['update.restartNow'] }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).calls.filter((c: any) => c.cmd === 'install_update').length)).toBe(1);
+});
+
+test('a passive update waits for a click and cancelling a manual package restores the check button', async ({ page }) => {
+  await page.setViewportSize({ width: 280, height: 450 });
+  await setup(page);
+  await page.goto('/?view=panel');
+  const download = page.locator('[data-action=download]');
+  await expect(download).toBeVisible();
+  expect(await page.evaluate(() => (window as any).calls.some((c: any) => c.cmd.includes('update')))).toBe(false);
+  await page.evaluate(() => { (window as any).hold = 'download_update'; });
+  await download.click();
+  await expect(page.locator('[data-action=check-update]')).toHaveAttribute('disabled', '');
+  await page.evaluate(() => {
+    const w = window as UsageFixtureWindow;
+    Object.assign(w.fixture.update, { downloading: true, progress: { downloaded: 4_000_000, total: null, speed: 0 } });
+    w.progress();
+  });
+  const inline = page.locator('.inline-update');
+  await expect(inline).toContainText('4.0 MB downloaded');
+  await expect(inline.locator('wa-progress-bar')).toHaveAttribute('indeterminate', '');
+  expect(await inline.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.evaluate(() => {
+    const w = window as any;
+    Object.assign(w.fixture.update, { downloading: false, progress: null, ready: true });
+    w.releaseTask();
+  });
+  await expect(page.getByRole('button', { name: en['update.openPackage'] })).toBeEnabled();
+  await page.evaluate(() => { const w = window as UsageFixtureWindow; w.fixture.update.portable = true; w.publish(); });
+  await expect(page.getByRole('button', { name: en['update.showDownload'] })).toBeEnabled();
+  await page.getByRole('button', { name: en['common.cancel'] }).click();
+  await expect(inline).toHaveCount(0);
+  await expect(download).toHaveCount(0);
+  await expect(page.locator('[data-action=check-update]')).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).calls.some((c: any) => c.cmd === 'install_update'))).toBe(false);
+});
+
+test('failed manual update can be retried inline without scrolling to the banner', async ({ page }) => {
+  await setup(page, { update: { ...fixture.update, canDownload: false } });
+  await page.goto('/?view=panel');
+  await expect(page.locator('.panel > .update [data-action=download]')).toHaveText(en['update.openRelease']);
+  await page.evaluate(() => { (window as any).failNext = 'check_update'; });
+  await page.locator('[data-action=check-update]').click();
+  await expect(page.locator('.inline-update [role=alert]')).toHaveText(en['update.failed']);
+  await expect(page.getByRole('button', { name: en['update.openRelease'] })).toBeEnabled();
+  await page.evaluate(() => { (window as UsageFixtureWindow).fixture.update.version = null; });
+  await page.getByRole('button', { name: en['common.retry'] }).click();
+  await expect(page.locator('#notice')).toHaveText(en['native.upToDate']);
+  await expect(page.locator('.inline-update')).toHaveCount(0);
 });
 
 for (const scale of [1, 1.25, 1.5, 2]) {
