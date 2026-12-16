@@ -119,6 +119,10 @@ fn update_tray(app: &AppHandle, cycle: usize) {
     }
 }
 
+fn bubble_size(peek: bool) -> LogicalSize<f64> {
+    LogicalSize::new(if peek { 32. } else { 56. }, 56.)
+}
+
 fn set_view_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
     if visible {
         window.show()
@@ -130,7 +134,7 @@ fn set_view_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
     if visible && window.label() == "bubble" {
         // Showing a WebView2 host can leave its child at the creation bounds.
         // Synchronize the child explicitly, even when the host size is unchanged.
-        let size = window.inner_size().map_err(|e| e.to_string())?;
+        let size = bubble_size(window.state::<Desktop>().peek.load(Ordering::Acquire));
         let webview: &tauri::Webview = window.as_ref();
         webview.set_size(size).map_err(|e| e.to_string())?;
     }
@@ -316,7 +320,7 @@ fn set_peek(app: &AppHandle, peek: bool, force: bool) -> Result<()> {
         work.clamp(p.x as f64, p.y as f64, 56. * scale, 56. * scale)
     };
     window
-        .set_size(LogicalSize::new(if peek { 32. } else { 56. }, 56.))
+        .set_size(bubble_size(peek))
         .map_err(|e| e.to_string())?;
     window
         .set_position(PhysicalPosition::new(x, y))
@@ -535,13 +539,21 @@ pub(crate) fn tray_action(app: &AppHandle, id: &str) {
     tauri::async_runtime::spawn_blocking(move || report(&app, dispatch_tray_action(&app, &id)));
 }
 fn create_windows(app: &AppHandle) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let settings = state.service.payload().settings;
+    // WebView2 can paint the creation bounds before processing a resize of
+    // its hidden host. Start both at the requested width, including auto-dock.
+    let size = bubble_size(settings.bubble_snap_enabled);
+    state
+        .peek
+        .store(settings.bubble_snap_enabled, Ordering::Release);
     let bubble = WebviewWindowBuilder::new(
         app,
         "bubble",
         WebviewUrl::App("index.html?view=bubble".into()),
     )
     .title("Metra")
-    .inner_size(56., 56.)
+    .inner_size(size.width, size.height)
     .min_inner_size(32., 56.)
     .decorations(false)
     .transparent(true)
@@ -586,7 +598,6 @@ fn create_windows(app: &AppHandle) -> Result<()> {
             let _ = hide_panel(handle.clone());
         }
     });
-    let settings = app.state::<Desktop>().service.payload().settings;
     let monitors = bubble.available_monitors().map_err(|e| e.to_string())?;
     let saved = settings.bubble_position;
     let monitor = monitors
@@ -622,19 +633,18 @@ fn create_windows(app: &AppHandle) -> Result<()> {
             work.y + work.height - 64. * scale,
         ));
     let (x, y) = work.clamp(x, y, 56. * scale, 56. * scale);
+    let (x, y) = if settings.bubble_snap_enabled {
+        let (x, y, _) = work.dock(x as f64, y as f64, scale, true);
+        (x, y)
+    } else {
+        (x, y)
+    };
     bubble
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
-    // Windows can constrain the initial native window width during creation.
-    // Reapply the client size after positioning (and its DPI change), before
-    // showing it, so the first frame has the same bounds as hover expansion.
-    bubble
-        .set_size(LogicalSize::new(56., 56.))
-        .map_err(|e| e.to_string())?;
+    // Reapply the logical size after a possible DPI change on the saved display.
+    bubble.set_size(size).map_err(|e| e.to_string())?;
     save_position(app)?;
-    if settings.bubble_snap_enabled {
-        set_peek(app, true, true)?;
-    }
     if settings.display_mode == DisplayMode::Bubble || app.tray_by_id("metra-status").is_none() {
         set_view_visible(&bubble, true)?;
     }
