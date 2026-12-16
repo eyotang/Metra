@@ -46,7 +46,7 @@ Dans **Paramètres → Affichage des services**, cochez les services à afficher
 
 Cliquez sur la bulle pour consulter votre consommation. Pour obtenir les chiffres précis de Cursor, activez la **Compatibilité Cursor** dans les paramètres et autorisez la lecture des identifiants locaux.
 
-Faites glisser la bulle pour la déplacer, y compris d’un écran à l’autre sous Windows. Par défaut, elle se replie sur le bord de l’écran où vous la déposez. Si vous désactivez l’**ancrage automatique**, votre choix est conservé au redémarrage.
+Faites glisser la bulle pour la déplacer, y compris d’un écran à l’autre sous Windows. Par défaut, elle glisse vers le bord de l’écran où vous la relâchez et se replie. Si vous désactivez l’**ancrage automatique**, votre choix est conservé au redémarrage.
 
 Réglez la langue, l’actualisation et le lancement au démarrage dans les paramètres. Fermer un panneau laisse Metra actif ; quittez via les paramètres ou le menu de la zone de notification.
 

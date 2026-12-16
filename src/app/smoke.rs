@@ -167,6 +167,13 @@ fn exercise(app: &AppHandle) -> Result<serde_json::Value> {
         panel.is_visible().map_err(|e| e.to_string())?,
         "Details panel did not open",
     )?;
+    let panel_bounds = || -> Result<_> {
+        Ok((
+            panel.outer_position().map_err(|e| e.to_string())?,
+            panel.outer_size().map_err(|e| e.to_string())?,
+        ))
+    };
+    let details_bounds = panel_bounds()?;
     dispatch_tray_action(app, "settings")?;
     await_native(
         || *state.panel.lock().unwrap() == "settings",
@@ -177,10 +184,19 @@ fn exercise(app: &AppHandle) -> Result<serde_json::Value> {
         *state.panel.lock().map_err(|e| e.to_string())? == "settings",
         "Settings menu action was lost",
     )?;
+    require(
+        panel_bounds()? == details_bounds,
+        "Switching to settings moved or resized the panel",
+    )?;
     dispatch_tray_action(app, "details")?;
     await_native(
         || *state.panel.lock().unwrap() == "details",
         "Tray details reopen action did not run",
+    )?;
+    settle();
+    require(
+        panel_bounds()? == details_bounds,
+        "Returning to details moved or resized the panel",
     )?;
     dispatch_tray_action(app, "details")?;
     await_native(
@@ -192,15 +208,12 @@ fn exercise(app: &AppHandle) -> Result<serde_json::Value> {
         !panel.is_visible().map_err(|e| e.to_string())?,
         "Panel did not hide",
     )?;
-    bubble
-        .set_size(LogicalSize::new(80., 80.))
-        .map_err(|e| e.to_string())?;
+    resize_overlay(&bubble, LogicalSize::new(80., 80.))?;
     settle();
     check_unclipped_surface(&bubble)?;
-    bubble
-        .set_size(LogicalSize::new(56., 56.))
-        .map_err(|e| e.to_string())?;
+    resize_overlay(&bubble, LogicalSize::new(56., 56.))?;
     settle();
+    set_peek(app, false, false)?;
     change_settings(app, Change::Snap(true))?;
     settle();
     let scale = bubble.scale_factor().map_err(|e| e.to_string())?;

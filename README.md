@@ -46,7 +46,7 @@ In **Settings → Provider display**, select the tools to show in the bubble and
 
 Click the bubble to see usage. For exact Cursor usage, enable **Cursor compatibility** in Settings and allow Metra to read local credentials.
 
-Drag the bubble to reposition it, including across monitors on Windows. By default, it docks at the edge of the monitor where you release it. If you turn off **Auto-dock** in Settings, it stays off until you turn it back on.
+Drag the bubble to reposition it, including across monitors on Windows. By default, when you release the bubble, it slides to the edge of the current monitor and shrinks. If you turn off **Auto-dock** in Settings, it stays off until you turn it back on.
 
 Use Settings to change the language, refresh interval or launch-at-startup. Closing a panel keeps Metra running; quit from Settings or the tray menu.
 

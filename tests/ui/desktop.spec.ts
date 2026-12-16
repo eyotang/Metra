@@ -558,6 +558,28 @@ test('app version stays beside the title across all panels',async({page})=>{
   await expect(version).toBeVisible();
 });
 
+test('details and settings share header geometry and start at the top', async ({ page }) => {
+  await setup(page, { locale: 'ru', translations: ru });
+  await page.goto('/?view=panel');
+  await expect(page.locator('[data-action=settings]')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const bounds = (action: string) => page.locator(`.panel, .panel-header, .brand img, .brand-title h1, [data-action=${action}], [data-action=close]`)
+    .evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()));
+  const scroll = page.locator('.scroll');
+  for (const width of [360, 280]) {
+    await page.setViewportSize({ width, height: 450 });
+    const original = await bounds('settings');
+    expect(original).toHaveLength(6);
+    for (const [from, to] of [['settings', 'details'], ['details', 'settings']]) {
+      await scroll.evaluate(el => el.scrollTop = el.scrollHeight);
+      await page.locator(`[data-action=${from}]`).click();
+      await expect(page.locator(`[data-action=${to}]`)).toBeVisible();
+      expect(await bounds(to)).toEqual(original);
+      expect(await scroll.evaluate(el => el.scrollTop)).toBe(0);
+    }
+  }
+});
+
 test('update card stays beneath the title while usage scrolls',async({page})=>{
   await setup(page); await page.goto('/?view=panel');
   const banner=page.locator('.panel > .update'); await expect(banner).toBeVisible();
@@ -775,6 +797,12 @@ test('a narrow capsule hides labels even before the peek state arrives', async (
   }));
   expect(fits).toBe(true);
   await page.screenshot({ path: test.info().outputPath('capsule-before-peek-event.png') });
+  for (const width of [38, 44, 49, 54]) {
+    await page.setViewportSize({ width, height: 56 });
+    await expect(page.locator('.bubble-label').first()).toBeHidden();
+    expect(await page.locator('.bubble-entry').evaluateAll(rows =>
+      rows.every(row => row.scrollWidth <= row.clientWidth))).toBe(true);
+  }
   await page.setViewportSize({ width: 56, height: 56 });
   await expect(page.locator('.bubble-label').first()).toBeVisible();
 });

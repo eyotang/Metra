@@ -212,7 +212,7 @@
   "menu.used": "已用",
   "menu.remaining": "剩余",
   "menu.autoSnap": "自动吸边",
-  "menu.autoSnapHint": "松手吸附屏幕边缘，并立即半隐藏",
+  "menu.autoSnapHint": "松手后滑向屏幕边缘并收起",
   "menu.autostart": "开机启动",
   "menu.cursorCompat": "Cursor 个人兼容模式",
   "menu.cursorCompatHint": "只读本地令牌，仅访问 Cursor",

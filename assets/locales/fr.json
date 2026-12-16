@@ -212,7 +212,7 @@
   "menu.used": "Utilisé",
   "menu.remaining": "Restant",
   "menu.autoSnap": "Ancrage automatique",
-  "menu.autoSnapHint": "Ancrer et replier dès le relâchement",
+  "menu.autoSnapHint": "Au lâcher, glisse vers le bord et se replie",
   "menu.autostart": "Lancer au démarrage",
   "menu.cursorCompat": "Compatibilité Cursor",
   "menu.cursorCompatHint": "Token local · Cursor uniquement",

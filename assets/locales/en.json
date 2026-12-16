@@ -212,7 +212,7 @@
   "menu.used": "Used",
   "menu.remaining": "Remaining",
   "menu.autoSnap": "Auto-dock",
-  "menu.autoSnapHint": "Dock and peek immediately on release",
+  "menu.autoSnapHint": "Slides to the edge and shrinks on release",
   "menu.autostart": "Launch at startup",
   "menu.cursorCompat": "Cursor compatibility",
   "menu.cursorCompatHint": "Local token · Cursor only",

@@ -3,7 +3,7 @@ use crate::desktop_actions::open_url;
 use crate::settings_change::Change;
 use crate::{
     diagnostics,
-    geometry::WorkArea,
+    geometry::{PANEL_HEIGHT, PANEL_WIDTH, WorkArea, dock_progress, interpolate_position},
     i18n::I18n,
     model::Provider,
     platform,
@@ -33,6 +33,7 @@ struct Desktop {
     updater: Arc<Updater>,
     panel: Mutex<String>,
     peek: AtomicBool,
+    target_peek: AtomicBool,
     dragging: AtomicBool,
     login_running: Mutex<Option<Provider>>,
     refreshing_providers: AtomicU8,
@@ -121,6 +122,27 @@ fn update_tray(app: &AppHandle, cycle: usize) {
 
 fn bubble_size(peek: bool) -> LogicalSize<f64> {
     LogicalSize::new(if peek { 32. } else { 56. }, 56.)
+}
+
+fn resize_overlay(window: &WebviewWindow, size: impl Into<tauri::Size>) -> Result<()> {
+    let size = size.into();
+    // Non-resizable GTK windows can revert to the WebView's 200×200 natural
+    // size. Let GTK resize, but lock user resizing to each requested frame.
+    #[cfg(target_os = "linux")]
+    {
+        let bounds = size.to_physical::<u32>(window.scale_factor().map_err(|e| e.to_string())?);
+        let width = Some(tauri::PhysicalUnit(bounds.width).into());
+        let height = Some(tauri::PhysicalUnit(bounds.height).into());
+        window
+            .set_size_constraints(tauri::WindowSizeConstraints {
+                min_width: width,
+                max_width: width,
+                min_height: height,
+                max_height: height,
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    window.set_size(size).map_err(|e| e.to_string())
 }
 
 fn set_view_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
@@ -288,8 +310,10 @@ fn save_position(app: &AppHandle) -> Result<()> {
 }
 fn set_peek(app: &AppHandle, peek: bool, force: bool) -> Result<()> {
     let state = app.state::<Desktop>();
+    // A new hover or drag can interrupt the worker before taking the window lock.
+    state.target_peek.store(peek, Ordering::Release);
     let _guard = state.bubble_gate.lock().map_err(|e| e.to_string())?;
-    if state.dragging.load(Ordering::Acquire) {
+    if state.dragging.load(Ordering::Acquire) || state.target_peek.load(Ordering::Acquire) != peek {
         return Ok(());
     }
     let window = app
@@ -311,18 +335,36 @@ fn set_peek(app: &AppHandle, peek: bool, force: bool) -> Result<()> {
     if !peek && !was_peek {
         return Ok(());
     }
-    let (x, y) = if peek || was_peek {
-        let (x, y, _) = work.dock(p.x as f64, p.y as f64, scale, peek);
-        (x, y)
-    } else {
-        work.clamp(p.x as f64, p.y as f64, 56. * scale, 56. * scale)
-    };
-    window
-        .set_size(bubble_size(peek))
-        .map_err(|e| e.to_string())?;
+    if peek && !was_peek && window.is_visible().unwrap_or(false) {
+        let (x, y, _) = work.dock(p.x as f64, p.y as f64, scale, true);
+        let start = Instant::now();
+        // All callers run off the event loop. Persist and publish only the final bounds.
+        while state.target_peek.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(16));
+            let progress = dock_progress(start.elapsed());
+            if progress >= 1. {
+                break;
+            }
+            let (left, top) = interpolate_position((p.x, p.y), (x, y), progress);
+            let width = 56. - 24. * progress;
+            resize_overlay(&window, LogicalSize::new(width, 56.))?;
+            window
+                .set_position(PhysicalPosition::new(left, top))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let peek = peek && state.target_peek.load(Ordering::Acquire);
+    let (x, y, _) = work.dock(p.x as f64, p.y as f64, scale, peek);
+    let size = bubble_size(peek);
+    resize_overlay(&window, size)?;
     window
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let webview: &tauri::Webview = window.as_ref();
+        webview.set_size(size).map_err(|e| e.to_string())?;
+    }
     state.peek.store(peek, Ordering::Release);
     save_position(app)?;
     publish(app);
@@ -377,13 +419,18 @@ fn show_panel(app: &AppHandle, mode: &str, toggle: bool) -> Result<()> {
     }
     let state = app.state::<Desktop>();
     let panel = app.get_webview_window("panel").ok_or("Panel unavailable")?;
-    if toggle
-        && panel.is_visible().unwrap_or(false)
-        && *state.panel.lock().expect("panel mode") == mode
-    {
+    let visible = panel.is_visible().unwrap_or(false);
+    let previous = state.panel.lock().expect("panel mode").clone();
+    if toggle && visible && previous == mode {
         return set_view_visible(&panel, false);
     }
     *state.panel.lock().expect("panel mode") = mode.into();
+    // The bubble may have collapsed, or the tray moved, since the panel opened.
+    // Page navigation must leave the visible window in exactly the same place.
+    if visible && previous != mode && previous != "consent" && mode != "consent" {
+        publish(app);
+        return panel.set_focus().map_err(|e| e.to_string());
+    }
     let settings = state.service.payload().settings;
     let bubble = app
         .get_webview_window("bubble")
@@ -403,22 +450,26 @@ fn show_panel(app: &AppHandle, mode: &str, toggle: bool) -> Result<()> {
     {
         (work, scale) = monitor_work(&monitor);
     }
-    let width: f64 = if mode == "settings" { 340. } else { 360. };
-    let height: f64 = if mode == "consent" { 300. } else { 560. };
-    let height = height.min(work.height / scale - 16.).max(160.);
-    panel
-        .set_size(tauri::PhysicalSize::new(
+    let (width, height) = work.panel_size(scale, mode == "consent");
+    resize_overlay(
+        &panel,
+        tauri::PhysicalSize::new(
             (width * scale).round() as u32,
             (height * scale).round() as u32,
-        ))
-        .map_err(|e| e.to_string())?;
+        ),
+    )?;
     let mut x = work.x + work.width - (width + 12.) * scale;
     let mut y = work.y + 12. * scale;
     if settings.display_mode == DisplayMode::Bubble {
         let p = bubble.outer_position().map_err(|e| e.to_string())?;
-        x = p.x as f64 - (width + 8.) * scale;
+        let left = if state.peek.load(Ordering::Acquire) {
+            work.dock(p.x as f64, p.y as f64, scale, false).0 as f64
+        } else {
+            p.x as f64
+        };
+        x = left - (width + 8.) * scale;
         if x < work.x {
-            x = p.x as f64 + 64. * scale;
+            x = left + 64. * scale;
         }
         y = p.y as f64;
     } else if let Some(p) = tray_position {
@@ -556,7 +607,7 @@ fn create_windows(app: &AppHandle) -> Result<()> {
     .decorations(false)
     .transparent(true)
     .shadow(false)
-    .resizable(false)
+    .resizable(cfg!(target_os = "linux"))
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(false)
@@ -570,11 +621,11 @@ fn create_windows(app: &AppHandle) -> Result<()> {
         WebviewUrl::App("index.html?view=panel".into()),
     )
     .title("Metra")
-    .inner_size(360., 560.)
+    .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
     .decorations(false)
     .transparent(true)
     .shadow(false)
-    .resizable(false)
+    .resizable(cfg!(target_os = "linux"))
     .always_on_top(true)
     .skip_taskbar(true)
     .visible(false)
@@ -641,7 +692,7 @@ fn create_windows(app: &AppHandle) -> Result<()> {
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
     // Reapply the logical size after a possible DPI change on the saved display.
-    bubble.set_size(size).map_err(|e| e.to_string())?;
+    resize_overlay(&bubble, size)?;
     save_position(app)?;
     if settings.display_mode == DisplayMode::Bubble || app.tray_by_id("metra-status").is_none() {
         set_view_visible(&bubble, true)?;
@@ -684,6 +735,7 @@ fn run_desktop() -> Result<()> {
             updater: Arc::new(Updater::default()),
             panel: Mutex::new("details".into()),
             peek: AtomicBool::new(false),
+            target_peek: AtomicBool::new(false),
             dragging: AtomicBool::new(false),
             login_running: Mutex::new(None),
             refreshing_providers: AtomicU8::new(0),
