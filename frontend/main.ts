@@ -9,7 +9,6 @@ import { keyed } from 'lit/directives/keyed.js';
 import type WaInput from '@awesome.me/webawesome/dist/components/input/input.js';
 import type WaSelect from '@awesome.me/webawesome/dist/components/select/select.js';
 import type WaSwitch from '@awesome.me/webawesome/dist/components/switch/switch.js';
-import type WaCheckbox from '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import type { Change, Payload, Provider, Settings } from './types';
 import appIcon from '../assets/icons/icon.svg?url';
 import './style.css';
@@ -33,7 +32,7 @@ let orderDrag: { nodes: ChildNode[]; order: Provider[]; provider: Provider; star
 let pointer: { x: number; y: number; dragging: boolean; reset: boolean } | null = null;
 let hoverChanges = 0;
 let dragFinishedAt = -Infinity;
-const names: Record<Provider, string> = { cursor: 'Cursor', codex: 'Codex', claude: 'Claude Code' };
+const names: Record<Provider, string> = { cursor: 'Cursor', codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity' };
 const t = (key: string, args: Record<string, string | number> = {}): string => Object.entries(args).reduce((text, [key, value]) => text.replaceAll(`{${key}}`, String(value)), state.translations[key] ?? key);
 const color = (p: Provider) => state.settings[`${p}BubbleColor`];
 const label = (p: Provider) => state.settings[`${p}BubbleLabel`];
@@ -86,10 +85,9 @@ async function navigate(mode: Payload['panel']) {
 }
 function perform(action: string) {
   if (busy) return;
-  if (['refresh', 'recheck', 'login', 'check-update', 'install'].includes(action)) {
+  if (['refresh', 'recheck', 'check-update', 'install'].includes(action)) {
     void runTask(action, async () => {
       if (action === 'refresh' || action === 'recheck') await invoke('refresh', { recheck: action === 'recheck' });
-      else if (action === 'login') await invoke('login_cursor');
       else if (action === 'install') await invoke('install_update');
       else { await invoke('check_update'); state = await invoke<Payload>('get_state'); if (!state.update.version) notify(t('native.upToDate')); }
     });
@@ -138,10 +136,8 @@ function providerCard(p: Provider) {
     }) : html`<p class="empty">${loading ? t('provider.connectingDescription') : s.message ?? t('quota.noData')}</p>`}
     ${metrics.length ? html`<dl class="metrics">${metrics}</dl>` : nothing}
     ${s.quotas.length && s.message ? html`<p class=${`hint ${s.stale ? 'stale' : ''}`}>${s.message}</p>` : nothing}
-    ${p === 'cursor' ? html`<div class="actions">
-      ${['not_logged_in', 'desktop_installed'].includes(s.status) ? button('login', t(state.loginRunning ? 'cursor.opening' : 'cursor.login'), { disabled: state.loginRunning }) : nothing}
-      ${!state.settings.cursorCompatEnabled ? button('consent', t('cursor.readExactUsage')) : nothing}
-    </div>` : nothing}
+    ${p === 'cursor' && !state.settings.cursorCompatEnabled
+      ? html`<div class="actions">${button('consent', t('cursor.readExactUsage'))}</div>` : nothing}
   </article>`;
 }
 function updateBanner() {
@@ -153,9 +149,14 @@ function updateBanner() {
     ${update.error ? html`<p class="stale">${update.error}</p>` : nothing}</aside>` : nothing}
 `;
 }
+const detectionMessage = () => t(actionLoading('refresh') ? 'common.loading' : 'provider.noneDetected');
 function details() {
-  return html`${repeat(state.settings.bubbleProviderOrder, p => p, providerCard)}
-    <footer class="actions">${button('recheck', t('native.recheck'))}${button('check-update', t('native.checkUpdate'))}</footer>`;
+  const order = state.settings.bubbleProviderOrder;
+  return html`${order.length ? repeat(order, p => p, providerCard) : html`<p class="empty">${detectionMessage()}</p>`}
+    <footer class="actions">
+      ${order.includes('cursor') ? button('recheck', t('native.recheck')) : nothing}
+      ${button('check-update', t('native.checkUpdate'))}
+    </footer>`;
 }
 function select(key: string, kind: 'language' | 'display' | 'percent' | 'refresh', current: string | number, values: [string | number, string][]) {
   return html`<div class="setting"><span>${t(key)}</span><wa-select class="setting-select" size="s" label=${t(key)}
@@ -172,12 +173,28 @@ function toggle(key: string, kind: 'snap' | 'autostart' | 'compat', enabled: boo
       void run(() => kind === 'compat' && checked ? navigate('consent') : change({ kind, value: checked }));
     }}><span>${t(key)}${hint ? html`<small>${t(hint)}</small>` : nothing}</span></wa-switch></div>`;
 }
+function loginControl(provider: Provider) {
+  const signingIn = state.loginRunning === provider;
+  return html`<div class="provider-login" data-login-provider=${provider} style=${`--accent:${color(provider)}`}>
+    <strong>${names[provider]}</strong>
+    <wa-button size="s" appearance="outlined" data-action="login"
+      ?disabled=${busy || state.loginRunning !== null || pending.has('login')}
+      @click=${() => void runTask('login', () => invoke('login_provider', { provider }))}>
+      ${t(signingIn ? 'provider.signingIn' : 'provider.signIn')}<span class="sr-only"> ${names[provider]}</span>
+    </wa-button>
+    ${signingIn ? html`<p class="hint">${t('provider.loginHint')}</p>` : nothing}
+  </div>`;
+}
 function providerControls() {
-  return html`<section class="display-config"><h2>${t('config.title')}</h2><p class="hint" id="order-help">${t('config.reorderHint')}</p>
-    <ol class="provider-list">${repeat(state.settings.bubbleProviderOrder, p => p, p => {
+  const providers = state.settings.bubbleProviderOrder;
+  return html`<section class="display-config"><h2>${t('config.title')}</h2>
+    ${!providers.length && !state.loginCandidates.length ? html`<p class="empty">${detectionMessage()}</p>` : nothing}
+    ${repeat(state.loginCandidates, p => p, loginControl)}
+    ${providers.length > 1 ? html`<p class="hint" id="order-help">${t('config.reorderHint')}</p>` : nothing}
+    <ol class="provider-list">${repeat(providers, p => p, p => {
       return html`<li data-order-provider=${p} style=${`--accent:${color(p)}`}>
-        <div class="provider-config-title"><div class="provider-name">
-          <wa-button class="order-handle" size="s" appearance="plain" title=${t('config.dragProviderOrder', { provider: names[p] })}
+        <div class="provider-config-title">
+          ${providers.length > 1 ? html`<wa-button class="order-handle" size="s" appearance="plain" title=${t('config.dragProviderOrder', { provider: names[p] })}
             aria-label=${t('config.dragProviderOrder', { provider: names[p] })} aria-describedby="order-help" ?disabled=${busy}
             @keydown=${(event: KeyboardEvent) => {
               const direction = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
@@ -185,11 +202,9 @@ function providerControls() {
               event.preventDefault(); event.stopPropagation();
               const order = [...state.settings.bubbleProviderOrder]; const from = order.indexOf(p); const to = from + direction;
               if (to >= 0 && to < order.length) { [order[from], order[to]] = [order[to], order[from]]; saveProviderOrder(order, p); }
-            }}>${icon('grip')}</wa-button><strong>${names[p]}</strong></div><div class="order-actions">
-          <wa-checkbox size="s" data-provider-visible=${p} .checked=${live(state.settings.bubbleVisibleProviders.includes(p))} ?disabled=${busy}
-            @change=${(event: Event) => { const visible = (event.currentTarget as WaCheckbox).checked; void run(() => change({ kind: 'visible', value: { provider: p, visible } })); }}>
-            <span class="sr-only">${t('config.providerVisible', { provider: names[p] })}</span></wa-checkbox>
-        </div></div>
+            }}>${icon('grip')}</wa-button>` : nothing}
+          <strong>${names[p]}</strong>
+        </div>
         <div class="provider-config-fields"><wa-input class="label-input" size="s" data-provider-label=${p}
           label=${t('config.bubbleLabel', { provider: names[p] })} .value=${live(drafts.get(p) ?? label(p))} maxlength="6" ?disabled=${busy}
           @input=${(event: Event) => drafts.set(p, ((event.currentTarget as WaInput).value ?? ''))}
@@ -218,7 +233,8 @@ function settings() {
     ${select('menu.refreshInterval', 'refresh', s.refreshMinutes, [1,5,15,30,60].map(n => [n, `${n} min`]))}
     ${toggle('menu.autoSnap', 'snap', s.bubbleSnapEnabled, 'menu.autoSnapHint')}
     ${toggle('menu.autostart', 'autostart', s.autostart)}
-    ${toggle('menu.cursorCompat', 'compat', s.cursorCompatEnabled, 'menu.cursorCompatHint')}
+    ${s.cursorCompatEnabled || state.snapshot.cursor.status !== 'not_installed'
+      ? toggle('menu.cursorCompat', 'compat', s.cursorCompatEnabled, 'menu.cursorCompatHint') : nothing}
   </section>${providerControls()}<footer class="actions">${button('refresh', t('menu.rescanCli'))}${button('quit', t('menu.quit'), { variant: 'danger' })}</footer>`;
 }
 function consent() {
@@ -226,22 +242,22 @@ function consent() {
     <div class="actions">${button('details', t('common.cancel'))}${button('enable-compat', t('consent.enable'), { variant: 'brand' })}</div></section>`;
 }
 function renderBubble() {
-  const usage = state.entries.map(e => `${e.label} ${e.value == null ? '—' : `${e.value}%`}`).join(t('bubble.usageSeparator'));
+  const usage = state.entries.map(e => `${e.label} ${e.value == null ? '—' : `${e.value}%`}`).join(t('bubble.usageSeparator')) || detectionMessage();
   return html`<button type="button" id="bubble" class=${`bubble ${state.peek ? 'peek' : ''}`}
     aria-label=${t('bubble.ariaLabel', { usage, dragHint: t(state.settings.bubbleSnapEnabled ? 'bubble.snapHint' : 'bubble.freeHint') })}
     title=${usage} @click=${() => {
       if (performance.now() - dragFinishedAt > 300 && !pointer?.dragging) void invoke('open_panel', { mode: 'details', toggle: true }).catch(e => notify(String(e)));
-    }}><span class="bubble-inner">${repeat(state.entries, e => e.provider, e => {
+    }}><span class="bubble-inner">${state.entries.length ? repeat(state.entries, e => e.provider, e => {
       const remaining = e.value == null ? 100 : state.settings.bubblePercentMode === 'used' ? 100 - e.value : e.value;
       return html`<span class=${`bubble-entry ${e.stale ? 'is-stale' : ''}`} style=${`--accent:${e.color};--value:${remaining <= 10 ? '#ff667d' : remaining <= 25 ? '#ffd15a' : e.color}`}>
         <span class="bubble-label">${e.label}</span><strong>${e.value == null ? '—' : `${e.value}%`}</strong></span>`;
-    })}</span></button>`;
+    }) : html`<span class="bubble-empty">${state.snapshot.refreshing ? '…' : '—'}</span>`}</span></button>`;
 }
 function render() {
   // Native visibility is authoritative: an unfocused overlay webview can report hidden.
   if (!state || !visible || orderDrag) return;
   if (bubble) {
-    const key = JSON.stringify([state.entries, state.peek, state.locale,
+    const key = JSON.stringify([state.entries, state.peek, state.locale, !state.entries.length && detectionMessage(),
       state.settings.bubblePercentMode, state.settings.bubbleSnapEnabled,
       t('bubble.usageSeparator'), t('bubble.ariaLabel'), t('bubble.snapHint'), t('bubble.freeHint')]);
     if (key === bubbleRenderKey) return;
@@ -274,7 +290,11 @@ function finishProviderDrag() {
   providerSort.el.replaceChildren(...drag.nodes);
   orderDrag = null;
   document.body.classList.remove('ordering-providers');
-  if (drag.started && !drag.cancelled) saveProviderOrder(order, drag.provider, drag.order); else { render(); root.querySelector<HTMLElement>(`[data-order-provider="${drag.provider}"] .order-handle`)?.focus({ preventScroll: true }); }
+  // A scan can change the provider list while Sortable owns the DOM.
+  const current = state.settings.bubbleProviderOrder;
+  const unchanged = current.length === drag.order.length && current.every((p, i) => p === drag.order[i]);
+  if (drag.started && !drag.cancelled && unchanged) saveProviderOrder(order, drag.provider, drag.order);
+  else { render(); root.querySelector<HTMLElement>(`[data-order-provider="${drag.provider}"] .order-handle`)?.focus({ preventScroll: true }); }
 }
 function cancelProviderDrag() {
   if (!orderDrag) return;
@@ -299,7 +319,7 @@ function syncProviderSorting() {
       const preview = Sortable.ghost;
       if (preview) { preview.inert = true; preview.setAttribute('aria-hidden', 'true'); }
       const header = preview?.querySelector('.provider-config-title');
-      if (preview && header) { header.querySelector('.order-actions')?.remove(); preview.replaceChildren(header); }
+      if (preview && header) preview.replaceChildren(header);
     },
     onUnchoose: () => { if (orderDrag && !orderDrag.started) finishProviderDrag(); },
     onEnd: finishProviderDrag,

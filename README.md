@@ -6,10 +6,10 @@
 
 **Your AI coding usage, at a glance.**
 
-Keep Cursor, Codex and Claude Code limits, tokens and costs in a small desktop companion. Available on **macOS, Windows and Linux**.
+Track quotas, token counts and costs for Cursor, Codex, Claude Code and Antigravity CLI (`agy`) on **macOS, Windows and Linux**.
 
 - **Always within reach.** Drag the floating bubble anywhere, dock it at the edge, or use the status bar.
-- **One place for three tools.** See available quotas, reset times and usage without switching apps.
+- **All your tools in one place.** See available quotas, reset times and usage without switching apps.
 - **Make it yours.** Customize provider order, labels, colors and refresh intervals. Seven interface languages, with automatic detection.
 
 The desktop interface uses GPUI and GPUI Kit, with no WebView runtime.
@@ -38,7 +38,13 @@ sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 
 When upgrading from an ad-hoc signed build to a Developer ID release, Keychain may ask for access again. Choose **Always Allow** for Metra to remember access to that item across updates signed by the same team.
 
-Launch Metra, sign in to the tools you use, then click the bubble to see usage. Enable **Cursor compatibility** in Settings if you want exact Cursor usage; it requires your consent to read local credentials. Drag the bubble to reposition it, including across monitors on Windows. With auto-dock on, it tucks against the edge of the monitor where you drop it.
+Metra scans for installed tools at startup. In **Settings**, click **Sign in** next to a tool and finish signing in. Metra checks again automatically. To find a newly installed tool, click **Rescan tools**.
+
+Only tools you’re signed in to appear in the usage panel, bubble and status bar. Metra adds each tool once and keeps its order, label and color across sign-outs and reinstalls.
+
+Click the bubble to see usage. For exact Cursor usage, enable **Cursor compatibility** in Settings and allow Metra to read local credentials.
+
+Drag the bubble to reposition it, including across monitors on Windows. By default, it docks at the edge of the monitor where you release it. If you turn off **Auto-dock** in Settings, it stays off until you turn it back on.
 
 Use Settings to change the language, refresh interval or launch-at-startup. Closing a panel keeps Metra running; quit from Settings or the tray menu.
 
@@ -72,6 +78,8 @@ npm run test:ui
 ```
 
 Start in `desktop-gpui/src/` for UI, `src/providers/` for collectors, and `src/service.rs` for refresh logic. Use `METRA_CONFIG_DIR` for isolated test settings.
+
+Metra reads Antigravity quotas with `agy usage --json`. To use a specific `agy` executable, set `METRA_AGY_PATH` to its full path.
 
 Open a focused PR explaining the problem, the change and how you verified it. Include screenshots for UI changes; update all seven translation catalogs and README editions when affected.
 

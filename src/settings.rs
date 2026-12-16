@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Provider;
@@ -12,6 +12,7 @@ pub const REFRESH_INTERVALS: [u64; 5] = [1, 5, 15, 30, 60];
 pub const DEFAULT_CURSOR_BUBBLE_COLOR: &str = "#9c83ff";
 pub const DEFAULT_CODEX_BUBBLE_COLOR: &str = "#4bd8c0";
 pub const DEFAULT_CLAUDE_BUBBLE_COLOR: &str = "#e99068";
+pub const DEFAULT_AGY_BUBBLE_COLOR: &str = "#7698ee";
 pub const BUBBLE_COLOR_PALETTE: [&str; 55] = [
     "#ff6b6b", "#e99068", "#ffc21a", "#91b800", "#34b84a", "#4bd8c0", "#2da9dc", "#7698ee",
     "#d86bb3", "#9c83ff", "#949aa4", "#ffe0df", "#ffe3c7", "#fff0c2", "#e4f3ad", "#cceecd",
@@ -117,14 +118,19 @@ pub struct AppSettings {
     pub ui_language: UiLanguage,
     pub bubble_position: Option<SavedPosition>,
     pub bubble_position_version: u8,
+    /// All previously imported tools, including ones that are temporarily absent.
     pub bubble_provider_order: Vec<Provider>,
+    /// Round-trip old profiles for downgrade compatibility. Discovery ignores this field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bubble_visible_providers: Vec<Provider>,
     pub cursor_bubble_label: String,
     pub codex_bubble_label: String,
     pub claude_bubble_label: String,
+    pub agy_bubble_label: String,
     pub cursor_bubble_color: String,
     pub codex_bubble_color: String,
     pub claude_bubble_color: String,
+    pub agy_bubble_color: String,
 }
 
 impl Default for AppSettings {
@@ -134,19 +140,21 @@ impl Default for AppSettings {
             refresh_minutes: 5,
             autostart: false,
             cursor_compat_enabled: false,
-            bubble_snap_enabled: false,
+            bubble_snap_enabled: true,
             bubble_percent_mode: BubblePercentMode::Remaining,
             ui_language: UiLanguage::System,
             bubble_position: None,
             bubble_position_version: 0,
-            bubble_provider_order: vec![Provider::Cursor, Provider::Codex, Provider::Claude],
-            bubble_visible_providers: vec![Provider::Cursor, Provider::Codex, Provider::Claude],
+            bubble_provider_order: Vec::new(),
+            bubble_visible_providers: Vec::new(),
             cursor_bubble_label: "C".into(),
             codex_bubble_label: "X".into(),
             claude_bubble_label: "A".into(),
+            agy_bubble_label: "G".into(),
             cursor_bubble_color: DEFAULT_CURSOR_BUBBLE_COLOR.into(),
             codex_bubble_color: DEFAULT_CODEX_BUBBLE_COLOR.into(),
             claude_bubble_color: DEFAULT_CLAUDE_BUBBLE_COLOR.into(),
+            agy_bubble_color: DEFAULT_AGY_BUBBLE_COLOR.into(),
         }
     }
 }
@@ -205,41 +213,43 @@ mod tests {
 }
 
 impl AppSettings {
+    pub fn bubble_style(&self, provider: Provider) -> (&str, &str) {
+        match provider {
+            Provider::Cursor => (&self.cursor_bubble_label, &self.cursor_bubble_color),
+            Provider::Codex => (&self.codex_bubble_label, &self.codex_bubble_color),
+            Provider::Claude => (&self.claude_bubble_label, &self.claude_bubble_color),
+            Provider::Agy => (&self.agy_bubble_label, &self.agy_bubble_color),
+        }
+    }
+
+    pub fn import_providers(&mut self, providers: &[Provider]) -> bool {
+        let previous = self.bubble_provider_order.len();
+        for &provider in providers {
+            if !self.bubble_provider_order.contains(&provider) {
+                self.bubble_provider_order.push(provider);
+            }
+        }
+        self.bubble_provider_order.len() != previous
+    }
+
     pub fn normalized(mut self) -> Self {
         if !REFRESH_INTERVALS.contains(&self.refresh_minutes) {
             self.refresh_minutes = 5;
         }
-        let mut normalized_order = Vec::with_capacity(3);
-        for provider in self.bubble_provider_order {
-            if !normalized_order.contains(&provider) {
-                normalized_order.push(provider);
-            }
-        }
-        for provider in [Provider::Cursor, Provider::Codex, Provider::Claude] {
-            if !normalized_order.contains(&provider) {
-                normalized_order.push(provider);
-            }
-        }
-        self.bubble_provider_order = normalized_order;
-        let mut normalized_visible = Vec::with_capacity(3);
-        for provider in self.bubble_visible_providers {
-            if !normalized_visible.contains(&provider) {
-                normalized_visible.push(provider);
-            }
-        }
-        if normalized_visible.is_empty() {
-            normalized_visible = vec![Provider::Cursor, Provider::Codex, Provider::Claude];
-        }
-        self.bubble_visible_providers = normalized_visible;
+        let order = std::mem::take(&mut self.bubble_provider_order);
+        self.import_providers(&order);
         self.cursor_bubble_label = normalize_bubble_label(&self.cursor_bubble_label, "C");
         self.codex_bubble_label = normalize_bubble_label(&self.codex_bubble_label, "X");
         self.claude_bubble_label = normalize_bubble_label(&self.claude_bubble_label, "A");
+        self.agy_bubble_label = normalize_bubble_label(&self.agy_bubble_label, "G");
         self.cursor_bubble_color =
             normalize_bubble_color(&self.cursor_bubble_color, DEFAULT_CURSOR_BUBBLE_COLOR);
         self.codex_bubble_color =
             normalize_bubble_color(&self.codex_bubble_color, DEFAULT_CODEX_BUBBLE_COLOR);
         self.claude_bubble_color =
             normalize_bubble_color(&self.claude_bubble_color, DEFAULT_CLAUDE_BUBBLE_COLOR);
+        self.agy_bubble_color =
+            normalize_bubble_color(&self.agy_bubble_color, DEFAULT_AGY_BUBBLE_COLOR);
         self
     }
 }
@@ -283,8 +293,11 @@ impl SettingsStore {
     }
 
     pub fn load(&self) -> AppSettings {
-        if let Ok(Some(settings)) = self.load_from_database() {
-            return settings.normalized();
+        if let Ok(Some(raw)) = self.open_database().and_then(|db| Self::read_json(&db)) {
+            // A malformed or newer database row must not be replaced by a legacy file.
+            return serde_json::from_str::<AppSettings>(&raw)
+                .unwrap_or_default()
+                .normalized();
         }
 
         let legacy_settings = fs::read_to_string(self.legacy_json_path())
@@ -300,12 +313,43 @@ impl SettingsStore {
     }
 
     pub fn save(&self, settings: &AppSettings) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|_| "无法创建配置目录".to_string())?;
-        }
         let connection = self.open_database()?;
         let json = serde_json::to_string(&settings.clone().normalized())
             .map_err(|_| "无法序列化配置".to_string())?;
+        Self::write_json(&connection, &json)
+    }
+
+    /// The desktop and headless widget may discover the same tool concurrently.
+    /// Merge only the provider order into the latest row, preserving unrelated fields.
+    pub(crate) fn import_detected(
+        &self,
+        current: &AppSettings,
+        found: &[Provider],
+    ) -> Result<Vec<Provider>, String> {
+        let mut connection = self.open_database()?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "无法锁定配置数据库".to_string())?;
+        let mut json: serde_json::Value = match Self::read_json(&tx)? {
+            Some(raw) => serde_json::from_str(&raw),
+            None => serde_json::to_value(current),
+        }
+        .map_err(|_| "无法读取配置".to_string())?;
+        if !json.is_object() {
+            return Err("无法读取配置".into());
+        }
+        let mut settings = serde_json::from_value::<AppSettings>(json.clone())
+            .map_err(|_| "无法读取配置".to_string())?
+            .normalized();
+        if settings.import_providers(found) {
+            json["bubbleProviderOrder"] = serde_json::json!(settings.bubble_provider_order);
+            Self::write_json(&tx, &json.to_string())?;
+        }
+        tx.commit().map_err(|_| "无法保存配置".to_string())?;
+        Ok(settings.bubble_provider_order)
+    }
+
+    fn write_json(connection: &Connection, json: &str) -> Result<(), String> {
         connection
             .execute(
                 "INSERT INTO app_settings (id, settings_json) VALUES (1, ?1)\n                 ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json",
@@ -320,6 +364,9 @@ impl SettingsStore {
     }
 
     fn open_database(&self) -> Result<Connection, String> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(|_| "无法创建配置目录".to_string())?;
+        }
         let connection =
             Connection::open(&self.path).map_err(|_| "无法打开配置数据库".to_string())?;
         connection
@@ -330,16 +377,14 @@ impl SettingsStore {
         Ok(connection)
     }
 
-    fn load_from_database(&self) -> Result<Option<AppSettings>, String> {
-        let connection = self.open_database()?;
-        let raw = connection
+    fn read_json(connection: &Connection) -> Result<Option<String>, String> {
+        connection
             .query_row(
                 "SELECT settings_json FROM app_settings WHERE id = 1",
                 [],
                 |row| row.get::<_, String>(0),
             )
             .optional()
-            .map_err(|_| "无法读取配置数据库".to_string())?;
-        Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
+            .map_err(|_| "无法读取配置数据库".to_string())
     }
 }

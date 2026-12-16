@@ -27,6 +27,7 @@ fn provider_and_status_have_stable_wire_names() {
         serde_json::to_string(&Provider::Claude).unwrap(),
         "\"claude\""
     );
+    assert_eq!(serde_json::to_string(&Provider::Agy).unwrap(), "\"agy\"");
 }
 
 #[test]

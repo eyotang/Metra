@@ -145,26 +145,24 @@ impl Dashboard {
         }));
         cx.notify();
     }
-    pub(super) fn login(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn login(&mut self, provider: metra_lib::model::Provider, cx: &mut Context<Self>) {
         if self.login_task.is_some() {
             return;
         }
-        let compat = self.service.payload().settings.cursor_compat_enabled;
+        self.error = None;
+        let service = self.service.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { metra_lib::desktop_actions::login_cursor(compat) });
-        self.login_task = Some(cx.spawn(async move |this, cx| {
+            .spawn(async move { metra_lib::desktop_actions::login_provider(&service, provider) });
+        let task = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.login_task = None;
-                match result {
-                    Ok(true) => this.refresh_mode(true, cx),
-                    Ok(false) => {}
-                    Err(error) => this.error = Some(error),
-                }
+                this.error = result.err();
                 cx.notify();
             });
-        }));
+        });
+        self.login_task = Some((provider, task));
         cx.notify();
     }
     pub(super) fn update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

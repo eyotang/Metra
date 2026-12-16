@@ -6,10 +6,10 @@
 
 **Votre utilisation des outils de code IA, en un coup d’œil.**
 
-Gardez les limites, tokens et coûts de Cursor, Codex et Claude Code dans un coin du bureau. Disponible sur **macOS, Windows et Linux**.
+Suivez les quotas, les tokens et les coûts de Cursor, Codex, Claude Code et Antigravity CLI (`agy`) sur **macOS, Windows et Linux**.
 
 - **Toujours à portée de vue.** Déplacez la bulle, ancrez-la au bord ou choisissez la barre d’état.
-- **Trois outils, un seul endroit.** Consultez les limites disponibles, les réinitialisations et l’utilisation.
+- **Vos outils au même endroit.** Consultez vos quotas restants, les heures de réinitialisation et votre consommation.
 - **À votre façon.** Personnalisez l’ordre, les libellés, les couleurs et l’actualisation. Sept langues avec détection automatique.
 
 L’interface utilise GPUI et GPUI Kit, sans moteur WebView.
@@ -38,7 +38,13 @@ sudo xattr -dr com.apple.quarantine /Applications/Metra.app
 
 Lors du passage d’une version à signature ad hoc à une version signée avec Developer ID, le trousseau peut redemander une autorisation. Choisissez **Toujours autoriser** pour Metra afin que les versions suivantes signées par la même équipe conservent l’accès à cet élément.
 
-Lancez Metra, connectez-vous aux outils utilisés, puis cliquez sur la bulle. Pour les données Cursor exactes, activez la **compatibilité Cursor** dans les paramètres et autorisez la lecture des identifiants locaux. Faites glisser la bulle pour la déplacer, y compris d’un écran à l’autre sous Windows. Si l’ancrage automatique est activé, elle se replie sur le bord de l’écran où vous la déposez.
+Au démarrage, Metra recherche les outils installés. Dans les **Paramètres**, cliquez sur **Se connecter** à côté du nom de l’outil et suivez les instructions. Metra vérifie automatiquement la connexion. Après une installation, cliquez sur **Rechercher les outils**.
+
+Seuls les outils auxquels vous êtes connecté apparaissent dans le panneau d’utilisation, la bulle et la barre d’état. Metra ajoute chaque outil une seule fois et conserve sa position, son libellé et sa couleur après une déconnexion ou une désinstallation.
+
+Cliquez sur la bulle pour consulter votre consommation. Pour obtenir les chiffres précis de Cursor, activez la **Compatibilité Cursor** dans les paramètres et autorisez la lecture des identifiants locaux.
+
+Faites glisser la bulle pour la déplacer, y compris d’un écran à l’autre sous Windows. Par défaut, elle se replie sur le bord de l’écran où vous la déposez. Si vous désactivez l’**ancrage automatique**, votre choix est conservé au redémarrage.
 
 Réglez la langue, l’actualisation et le lancement au démarrage dans les paramètres. Fermer un panneau laisse Metra actif ; quittez via les paramètres ou le menu de la zone de notification.
 
@@ -72,6 +78,8 @@ npm run test:ui
 ```
 
 Commencez dans `desktop-gpui/src/` pour l’interface, `src/providers/` pour les collecteurs et `src/service.rs` pour l’actualisation. `METRA_CONFIG_DIR` isole les paramètres de test.
+
+Metra utilise `agy usage --json` pour consulter les quotas d’Antigravity. Pour choisir un exécutable `agy` particulier, indiquez son chemin complet dans `METRA_AGY_PATH`.
 
 Gardez chaque PR ciblée : expliquez le problème, la modification et les vérifications. Ajoutez des captures pour les changements visuels et synchronisez les sept traductions et README concernés.
 

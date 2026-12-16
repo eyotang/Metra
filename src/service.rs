@@ -12,7 +12,8 @@ use crate::{
     diagnostics,
     model::{DashboardSnapshot, Provider, ProviderSnapshot, ProviderStatus},
     providers::{
-        UsageProvider, claude::ClaudeProvider, codex::CodexProvider, cursor::CursorProvider,
+        UsageProvider, agy::AgyProvider, claude::ClaudeProvider, codex::CodexProvider,
+        cursor::CursorProvider,
     },
     settings::{AppSettings, SettingsStore},
 };
@@ -28,11 +29,11 @@ pub struct RefreshService {
     cursor: Arc<dyn UsageProvider>,
     codex: Arc<dyn UsageProvider>,
     claude: Arc<dyn UsageProvider>,
+    agy: Arc<dyn UsageProvider>,
     pub settings: Mutex<AppSettings>,
     pub snapshot: Mutex<DashboardSnapshot>,
-    pub refreshing: AtomicBool,
     pub cursor_compat: Arc<AtomicBool>,
-    cursor_login_refresh_lock: Mutex<()>,
+    refresh_lock: Mutex<()>,
     pub store: SettingsStore,
 }
 
@@ -44,41 +45,90 @@ impl RefreshService {
         let cursor = Arc::new(CursorProvider::new(cursor_compat.clone()));
         let codex = Arc::new(CodexProvider::default());
         let claude = Arc::new(ClaudeProvider::default());
+        let pending = |id| ProviderSnapshot::unavailable(id, ProviderStatus::NotInstalled, "");
         let snapshot = DashboardSnapshot {
-            cursor: ProviderSnapshot::unavailable(
-                Provider::Cursor,
-                ProviderStatus::Unsupported,
-                "正在检测 Cursor",
-            ),
-            codex: ProviderSnapshot::unavailable(
-                Provider::Codex,
-                ProviderStatus::Unsupported,
-                "正在检测 Codex",
-            ),
-            claude: ProviderSnapshot::unavailable(
-                Provider::Claude,
-                ProviderStatus::Unsupported,
-                "正在检测 Claude Code",
-            ),
+            cursor: pending(Provider::Cursor),
+            codex: pending(Provider::Codex),
+            claude: pending(Provider::Claude),
+            agy: pending(Provider::Agy),
             refreshing: true,
         };
         Self {
             cursor,
             codex,
             claude,
+            agy: Arc::new(AgyProvider::default()),
             settings: Mutex::new(settings),
             snapshot: Mutex::new(snapshot),
-            refreshing: AtomicBool::new(false),
             cursor_compat,
-            cursor_login_refresh_lock: Mutex::new(()),
+            refresh_lock: Mutex::new(()),
             store,
         }
     }
 
     pub fn payload(&self) -> AppPayload {
-        AppPayload {
-            snapshot: self.snapshot.lock().expect("snapshot lock").clone(),
-            settings: self.settings.lock().expect("settings lock").clone(),
+        let snapshot = self.snapshot.lock().expect("snapshot lock").clone();
+        let mut settings = self.settings.lock().expect("settings lock").clone();
+        // Show signed-in tools immediately, even while a first import is still being saved.
+        let active = snapshot.active_providers();
+        settings
+            .bubble_provider_order
+            .retain(|id| active.contains(id));
+        settings.import_providers(&active);
+        AppPayload { snapshot, settings }
+    }
+
+    pub(crate) fn collector(&self, provider: Provider) -> &dyn UsageProvider {
+        match provider {
+            Provider::Cursor => self.cursor.as_ref(),
+            Provider::Codex => self.codex.as_ref(),
+            Provider::Claude => self.claude.as_ref(),
+            Provider::Agy => self.agy.as_ref(),
+        }
+    }
+
+    /// Finding an executable only makes the tool a candidate for an account check.
+    fn scan(&self, include_cursor: bool) -> Vec<Provider> {
+        let mut found = Vec::new();
+        for provider in Provider::ALL {
+            if !include_cursor && provider == Provider::Cursor {
+                continue;
+            }
+            let Ok(detection) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.collector(provider).detect()
+            })) else {
+                diagnostics::warn("provider.detection_failed", provider.name());
+                continue;
+            };
+            if detection.status == ProviderStatus::NotInstalled {
+                let mut snapshot = self.snapshot.lock().expect("snapshot lock");
+                *snapshot.get_mut(provider) = ProviderSnapshot::unavailable(
+                    provider,
+                    detection.status,
+                    detection.detail.unwrap_or_default(),
+                );
+            } else {
+                found.push(provider);
+            }
+        }
+        found
+    }
+
+    fn import_active(&self) {
+        let active = self
+            .snapshot
+            .lock()
+            .expect("snapshot lock")
+            .active_providers();
+        let mut settings = self.settings.lock().expect("settings lock");
+        if active
+            .iter()
+            .any(|id| !settings.bubble_provider_order.contains(id))
+        {
+            match self.store.import_detected(&settings, &active) {
+                Ok(order) => settings.bubble_provider_order = order,
+                Err(error) => diagnostics::warn("provider.import_failed", error),
+            }
         }
     }
 
@@ -94,58 +144,51 @@ impl RefreshService {
     ) -> DashboardSnapshot {
         let started = Instant::now();
         diagnostics::info("refresh.start", format!("include_cursor={include_cursor}"));
-        if self.refreshing.swap(true, Ordering::AcqRel) {
+        let Ok(_guard) = self.refresh_lock.try_lock() else {
             diagnostics::warn("refresh.skipped", "reason=already_running");
             return self.snapshot.lock().expect("snapshot lock").clone();
-        }
+        };
         {
             let mut snapshot = self.snapshot.lock().expect("snapshot lock");
             snapshot.refreshing = true;
         }
-        let refresh_one = |provider, collector: &dyn UsageProvider| {
+        let found = self.scan(include_cursor);
+        let refresh_one = |provider| {
+            let collector = self.collector(provider);
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collector.refresh()))
                     .unwrap_or_else(|_| {
-                        ProviderSnapshot::unavailable(
+                        diagnostics::warn("provider.refresh_failed", provider.name());
+                        let mut failed = ProviderSnapshot::unavailable(
                             provider,
                             ProviderStatus::ProtocolError,
-                            match provider {
-                                Provider::Cursor => "Cursor 采集器异常",
-                                Provider::Codex => "Codex 采集器异常",
-                                Provider::Claude => "Claude Code 采集器异常",
-                            },
-                        )
+                            "",
+                        );
+                        failed.message = None;
+                        failed
                     });
             {
                 let mut snapshot = self.snapshot.lock().expect("snapshot lock");
-                let current = match provider {
-                    Provider::Cursor => &mut snapshot.cursor,
-                    Provider::Codex => &mut snapshot.codex,
-                    Provider::Claude => &mut snapshot.claude,
-                };
+                let current = snapshot.get_mut(provider);
                 *current = merge_snapshot(current.clone(), result);
             }
             progress(provider, false);
         };
-        if include_cursor {
-            progress(Provider::Cursor, true);
+        for &provider in &found {
+            progress(provider, true);
         }
-        progress(Provider::Codex, true);
-        progress(Provider::Claude, true);
         std::thread::scope(|scope| {
-            if include_cursor {
-                scope.spawn(|| refresh_one(Provider::Cursor, self.cursor.as_ref()));
+            for provider in found {
+                scope.spawn(move || refresh_one(provider));
             }
-            scope.spawn(|| refresh_one(Provider::Codex, self.codex.as_ref()));
-            scope.spawn(|| refresh_one(Provider::Claude, self.claude.as_ref()));
         });
+        self.import_active();
         let mut current = self.snapshot.lock().expect("snapshot lock");
         current.refreshing = false;
-        self.refreshing.store(false, Ordering::Release);
         diagnostics::info(
             "refresh.complete",
             format!(
-                "elapsed_ms={} cursor_status={:?} cursor_stale={} cursor_message={} codex_status={:?} codex_stale={} codex_message={} claude_status={:?} claude_stale={} claude_message={}",
+                "elapsed_ms={} cursor_status={:?} cursor_stale={} cursor_message={} codex_status={:?} codex_stale={} codex_message={} claude_status={:?} claude_stale={} claude_message={} agy_status={:?}",
                 started.elapsed().as_millis(),
                 current.cursor.status,
                 current.cursor.stale,
@@ -155,7 +198,8 @@ impl RefreshService {
                 current.codex.message.as_deref().unwrap_or("-"),
                 current.claude.status,
                 current.claude.stale,
-                current.claude.message.as_deref().unwrap_or("-")
+                current.claude.message.as_deref().unwrap_or("-"),
+                current.agy.status,
             ),
         );
         current.clone()
@@ -169,35 +213,32 @@ impl RefreshService {
         &self,
         progress: impl Fn(Provider, bool),
     ) -> DashboardSnapshot {
-        let _refresh_guard = self
-            .cursor_login_refresh_lock
-            .lock()
-            .expect("cursor login refresh lock");
-        let started = Instant::now();
-        let compat_enabled = self.cursor_compat.load(Ordering::Acquire);
-        diagnostics::info(
-            "cursor.login.recheck.start",
-            format!("compat_enabled={compat_enabled}"),
-        );
-        progress(Provider::Cursor, true);
-        let refreshed = if compat_enabled {
-            self.cursor.refresh()
-        } else {
-            self.cursor.account_status()
+        self.recheck_login(Provider::Cursor, progress)
+    }
+
+    pub(crate) fn recheck_login(
+        &self,
+        provider: Provider,
+        progress: impl Fn(Provider, bool),
+    ) -> DashboardSnapshot {
+        // Wait for any in-flight scan so an older signed-out result cannot race this one.
+        let _guard = self.refresh_lock.lock().expect("refresh lock");
+        progress(provider, true);
+        let collector = self.collector(provider);
+        let refreshed =
+            if provider == Provider::Cursor && self.cursor_compat.load(Ordering::Acquire) {
+                collector.refresh()
+            } else {
+                collector.account_status()
+            };
+        let result = {
+            let mut snapshot = self.snapshot.lock().expect("snapshot lock");
+            let current = snapshot.get_mut(provider);
+            *current = merge_snapshot(current.clone(), refreshed);
+            snapshot.clone()
         };
-        let mut current = self.snapshot.lock().expect("snapshot lock");
-        current.cursor = merge_snapshot(current.cursor.clone(), refreshed);
-        diagnostics::info(
-            "cursor.login.recheck.complete",
-            format!(
-                "elapsed_ms={} status={:?}",
-                started.elapsed().as_millis(),
-                current.cursor.status
-            ),
-        );
-        let result = current.clone();
-        drop(current);
-        progress(Provider::Cursor, false);
+        self.import_active();
+        progress(provider, false);
         result
     }
 
@@ -231,7 +272,12 @@ pub fn merge_snapshot(
         preserve_nonzero_lifetime_tokens(&old, &mut failed_or_new);
         return failed_or_new;
     }
-    if failed_or_new.status == ProviderStatus::NotLoggedIn {
+    if matches!(
+        failed_or_new.status,
+        ProviderStatus::NotLoggedIn
+            | ProviderStatus::NotInstalled
+            | ProviderStatus::DesktopInstalled
+    ) {
         return failed_or_new;
     }
     if old.status != ProviderStatus::Available {
@@ -277,6 +323,198 @@ mod refresh_selection_tests {
     use chrono::Utc;
 
     use crate::providers::Detection;
+
+    struct Stub(Provider, ProviderStatus);
+
+    impl UsageProvider for Stub {
+        fn detect(&self) -> Detection {
+            Detection {
+                executable: None,
+                status: self.1,
+                detail: None,
+            }
+        }
+
+        fn account_status(&self) -> ProviderSnapshot {
+            self.refresh()
+        }
+
+        fn refresh(&self) -> ProviderSnapshot {
+            assert_ne!(self.1, ProviderStatus::NotInstalled);
+            ProviderSnapshot::unavailable(self.0, self.1, "")
+        }
+    }
+
+    fn isolated_service(store: &SettingsStore, present: &[Provider]) -> RefreshService {
+        let stub = |id| {
+            let status = if !present.contains(&id) {
+                ProviderStatus::NotInstalled
+            } else {
+                ProviderStatus::Available
+            };
+            Arc::new(Stub(id, status))
+        };
+        RefreshService {
+            cursor: stub(Provider::Cursor),
+            codex: stub(Provider::Codex),
+            claude: stub(Provider::Claude),
+            agy: stub(Provider::Agy),
+            ..RefreshService::new(store.clone())
+        }
+    }
+
+    #[test]
+    fn startup_imports_once_and_rescans_without_losing_absent_profiles() {
+        use Provider::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.db"));
+        let first = isolated_service(&store, &[Cursor, Codex, Agy]);
+        assert!(first.payload().settings.bubble_provider_order.is_empty());
+        first.refresh(true);
+        assert_eq!(
+            first.payload().settings.bubble_provider_order,
+            [Cursor, Codex, Agy]
+        );
+        assert_eq!(
+            first.payload().snapshot.cursor.status,
+            ProviderStatus::Available
+        );
+        assert!(!first.payload().settings.cursor_compat_enabled);
+        first
+            .update_settings(|s| {
+                s.bubble_provider_order = vec![Agy, Cursor, Codex];
+                s.bubble_visible_providers = vec![Cursor];
+                s.agy_bubble_label = "AG".into();
+                s.codex_bubble_color = "#ff6b6b".into();
+                s.refresh_minutes = 15;
+            })
+            .unwrap();
+        drop(first);
+        let db = rusqlite::Connection::open(store.path()).unwrap();
+        db.execute_batch(
+            "CREATE TABLE writes (n INTEGER);
+            CREATE TRIGGER count_writes AFTER UPDATE ON app_settings
+            BEGIN INSERT INTO writes VALUES (1); END;",
+        )
+        .unwrap();
+        let writes = || {
+            db.query_row("SELECT count(*) FROM writes", [], |r| r.get::<_, i32>(0))
+                .unwrap()
+        };
+        let mut restarted = isolated_service(&store, &[Agy, Codex]);
+        restarted.refresh(true);
+        restarted.refresh(true);
+        assert_eq!(
+            restarted.payload().settings.bubble_provider_order,
+            [Agy, Codex]
+        );
+        assert_eq!(store.load().bubble_provider_order, [Agy, Cursor, Codex]);
+        assert_eq!(writes(), 0);
+        restarted.claude = Arc::new(Stub(Claude, ProviderStatus::Available));
+        restarted.refresh(true);
+        assert_eq!(writes(), 1);
+        assert_eq!(
+            restarted.payload().settings.bubble_provider_order,
+            [Agy, Codex, Claude]
+        );
+        let saved = store.load();
+        assert_eq!(saved.bubble_provider_order, [Agy, Cursor, Codex, Claude]);
+        assert_eq!(saved.agy_bubble_label, "AG");
+        assert_eq!(saved.codex_bubble_color, "#ff6b6b");
+        assert_eq!(saved.refresh_minutes, 15);
+        let empty = isolated_service(&store, &[]);
+        empty.refresh_with_progress(true, |_, _| panic!("missing tools must not run"));
+        assert!(empty.payload().settings.bubble_provider_order.is_empty());
+        let restored = isolated_service(&store, &Provider::ALL);
+        restored.refresh(true);
+        assert_eq!(
+            restored.payload().settings.bubble_provider_order,
+            saved.bubble_provider_order
+        );
+        assert_eq!(writes(), 1);
+    }
+
+    #[test]
+    fn only_signed_in_tools_are_imported_and_signing_out_hides_cached_usage() {
+        use Provider::*;
+        use ProviderStatus::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.db"));
+        let mut service = isolated_service(&store, &[]);
+        service.cursor = Arc::new(Stub(Cursor, DesktopInstalled));
+        service.codex = Arc::new(Stub(Codex, NotLoggedIn));
+        service.agy = Arc::new(Stub(Agy, ProtocolError));
+        service.refresh(true);
+        assert_eq!(
+            service.payload().snapshot.login_candidates(),
+            [Cursor, Codex]
+        );
+        assert!(service.payload().settings.bubble_provider_order.is_empty());
+        assert!(store.load().bubble_provider_order.is_empty());
+
+        service.cursor = Arc::new(Stub(Cursor, Available));
+        service.refresh_cursor_login_status();
+        assert_eq!(service.payload().snapshot.login_candidates(), [Codex]);
+        assert_eq!(store.load().bubble_provider_order, [Cursor]);
+        service.agy = Arc::new(Stub(Agy, Available));
+        service.refresh(true);
+        assert_eq!(store.load().bubble_provider_order, [Cursor, Agy]);
+        service.cursor = Arc::new(Stub(Cursor, DesktopInstalled));
+        service.agy = Arc::new(Stub(Agy, NetworkError));
+        service.refresh(true);
+        assert!(service.payload().snapshot.agy.stale);
+        assert_eq!(service.payload().settings.bubble_provider_order, [Agy]);
+        service.agy = Arc::new(Stub(Agy, NotLoggedIn));
+        service.refresh(true);
+        assert_eq!(
+            service.payload().snapshot.login_candidates(),
+            [Cursor, Codex, Agy]
+        );
+        assert!(service.payload().settings.bubble_provider_order.is_empty());
+        assert_eq!(store.load().bubble_provider_order, [Cursor, Agy]);
+        service.agy = Arc::new(Stub(Agy, Available));
+        service.refresh(true);
+        assert_eq!(service.payload().settings.bubble_provider_order, [Agy]);
+        assert_eq!(store.load().bubble_provider_order, [Cursor, Agy]);
+    }
+
+    #[test]
+    fn failed_import_retries_without_overwriting_existing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.db"));
+        let service = isolated_service(&store, &[Provider::Agy]);
+        let db = rusqlite::Connection::open(store.path()).unwrap();
+        db.execute("INSERT INTO app_settings VALUES (1, 'invalid')", [])
+            .unwrap();
+        let read = || {
+            db.query_row("SELECT settings_json FROM app_settings", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        service.refresh(true);
+        assert_eq!(
+            service.payload().settings.bubble_provider_order,
+            [Provider::Agy]
+        );
+        assert_eq!(read(), "invalid");
+
+        let mut previous = serde_json::json!({
+            "bubbleProviderOrder": ["codex"], "bubbleSnapEnabled": false, "unknownField": 123
+        });
+        db.execute(
+            "UPDATE app_settings SET settings_json=?1",
+            [previous.to_string()],
+        )
+        .unwrap();
+        service.refresh(true);
+        previous["bubbleProviderOrder"] = serde_json::json!(["codex", "agy"]);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&read()).unwrap(),
+            previous
+        );
+        assert!(!store.load().bubble_snap_enabled);
+    }
 
     struct CountingProvider {
         provider: Provider,
@@ -340,16 +578,17 @@ mod refresh_selection_tests {
                 refresh_calls: claude_calls.clone(),
                 account_calls: Arc::new(AtomicUsize::new(0)),
             }),
+            agy: Arc::new(Stub(Provider::Agy, ProviderStatus::NotInstalled)),
             settings: Mutex::new(AppSettings::default()),
             snapshot: Mutex::new(DashboardSnapshot {
                 cursor: provider_snapshot(Provider::Cursor, "preserved"),
                 codex: provider_snapshot(Provider::Codex, "old"),
                 claude: provider_snapshot(Provider::Claude, "old"),
+                agy: ProviderSnapshot::unavailable(Provider::Agy, ProviderStatus::NotInstalled, ""),
                 refreshing: false,
             }),
-            refreshing: AtomicBool::new(false),
             cursor_compat: Arc::new(AtomicBool::new(false)),
-            cursor_login_refresh_lock: Mutex::new(()),
+            refresh_lock: Mutex::new(()),
             store: SettingsStore::new(temp.path().join("settings.db")),
         };
 
@@ -391,6 +630,7 @@ mod refresh_selection_tests {
                 refresh_calls: Arc::new(AtomicUsize::new(0)),
                 account_calls: Arc::new(AtomicUsize::new(0)),
             }),
+            agy: Arc::new(Stub(Provider::Agy, ProviderStatus::NotInstalled)),
             settings: Mutex::new(AppSettings::default()),
             snapshot: Mutex::new(DashboardSnapshot {
                 cursor: ProviderSnapshot::unavailable(
@@ -400,11 +640,11 @@ mod refresh_selection_tests {
                 ),
                 codex: provider_snapshot(Provider::Codex, "old"),
                 claude: provider_snapshot(Provider::Claude, "old"),
+                agy: ProviderSnapshot::unavailable(Provider::Agy, ProviderStatus::NotInstalled, ""),
                 refreshing: false,
             }),
-            refreshing: AtomicBool::new(false),
             cursor_compat: Arc::new(AtomicBool::new(false)),
-            cursor_login_refresh_lock: Mutex::new(()),
+            refresh_lock: Mutex::new(()),
             store: SettingsStore::new(temp.path().join("settings.db")),
         };
 
@@ -474,16 +714,17 @@ mod refresh_selection_tests {
             cursor: Arc::new(BlockingProvider(Mutex::new(wait))),
             codex: make_provider(Provider::Codex),
             claude: make_provider(Provider::Claude),
+            agy: make_provider(Provider::Agy),
             settings: Mutex::new(AppSettings::default()),
             snapshot: Mutex::new(DashboardSnapshot {
                 cursor: provider_snapshot(Provider::Cursor, "old"),
                 codex: provider_snapshot(Provider::Codex, "old"),
                 claude: provider_snapshot(Provider::Claude, "old"),
+                agy: ProviderSnapshot::unavailable(Provider::Agy, ProviderStatus::NotInstalled, ""),
                 refreshing: false,
             }),
-            refreshing: AtomicBool::new(false),
             cursor_compat: Arc::new(AtomicBool::new(false)),
-            cursor_login_refresh_lock: Mutex::new(()),
+            refresh_lock: Mutex::new(()),
             store: SettingsStore::new(temp.path().join("settings.db")),
         });
         let (events, received) = mpsc::channel();

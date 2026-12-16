@@ -34,7 +34,7 @@ struct Desktop {
     panel: Mutex<String>,
     peek: AtomicBool,
     dragging: AtomicBool,
-    login_running: AtomicBool,
+    login_running: Mutex<Option<Provider>>,
     refreshing_providers: AtomicU8,
     tray_cycle: AtomicUsize,
     #[cfg(feature = "desktop-smoke")]
@@ -59,7 +59,8 @@ struct DesktopPayload {
     version: &'static str,
     panel: String,
     peek: bool,
-    login_running: bool,
+    login_candidates: Vec<Provider>,
+    login_running: Option<Provider>,
     refreshing_providers: Vec<Provider>,
 }
 impl Desktop {
@@ -70,6 +71,7 @@ impl Desktop {
             &mut data.snapshot.cursor,
             &mut data.snapshot.codex,
             &mut data.snapshot.claude,
+            &mut data.snapshot.agy,
         ] {
             snapshot.message = snapshot
                 .message
@@ -80,6 +82,7 @@ impl Desktop {
             entries: status_bar::entries(&data.snapshot, &data.settings),
             locale: t.locale.into(),
             translations: t.catalog(),
+            login_candidates: data.snapshot.login_candidates(),
             data,
             palette: &BUBBLE_COLOR_PALETTE,
             update: self.updater.status(),
@@ -87,8 +90,8 @@ impl Desktop {
             version: env!("CARGO_PKG_VERSION"),
             panel: self.panel.lock().expect("panel mode").clone(),
             peek: self.peek.load(Ordering::Acquire),
-            login_running: self.login_running.load(Ordering::Acquire),
-            refreshing_providers: [Provider::Cursor, Provider::Codex, Provider::Claude]
+            login_running: *self.login_running.lock().expect("login lock"),
+            refreshing_providers: Provider::ALL
                 .into_iter()
                 .filter(|provider| {
                     self.refreshing_providers.load(Ordering::Acquire) & provider_mask(*provider)
@@ -155,7 +158,6 @@ fn change_settings(app: &AppHandle, change: Change) -> Result<()> {
     let state = app.state::<Desktop>();
     let _guard = state.settings_gate.lock().map_err(|e| e.to_string())?;
     let previous = state.service.payload().settings;
-    change.validate(&previous)?;
     if matches!(change, Change::Display(DisplayMode::StatusBar))
         && app.tray_by_id("metra-status").is_none()
     {
@@ -203,6 +205,7 @@ fn provider_mask(provider: Provider) -> u8 {
         Provider::Cursor => 1,
         Provider::Codex => 2,
         Provider::Claude => 4,
+        Provider::Agy => 8,
     }
 }
 fn run_refresh(app: &AppHandle, recheck: bool) {
@@ -445,22 +448,19 @@ fn quit(app: AppHandle) {
 }
 
 #[tauri::command]
-async fn login_cursor(app: AppHandle) -> Result<()> {
+async fn login_provider(app: AppHandle, provider: Provider) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
-        if state.login_running.swap(true, Ordering::AcqRel) {
-            return Err("Cursor sign-in is already running".into());
+        {
+            let mut running = state.login_running.lock().expect("login lock");
+            if running.is_some() {
+                return Ok(());
+            }
+            *running = Some(provider);
         }
         publish(&app);
-        let result = crate::desktop_actions::login_cursor(
-            state.service.cursor_compat.load(Ordering::Acquire),
-        )
-        .map(|recheck| {
-            if recheck {
-                run_refresh(&app, true);
-            }
-        });
-        state.login_running.store(false, Ordering::Release);
+        let result = crate::desktop_actions::login_provider(&state.service, provider);
+        *state.login_running.lock().expect("login lock") = None;
         publish(&app);
         result
     })
@@ -677,7 +677,7 @@ fn run_desktop() -> Result<()> {
             panel: Mutex::new("details".into()),
             peek: AtomicBool::new(false),
             dragging: AtomicBool::new(false),
-            login_running: AtomicBool::new(false),
+            login_running: Mutex::new(None),
             refreshing_providers: AtomicU8::new(0),
             tray_cycle: AtomicUsize::new(0),
             #[cfg(feature = "desktop-smoke")]
@@ -698,7 +698,7 @@ fn run_desktop() -> Result<()> {
             open_panel,
             hide_panel,
             quit,
-            login_cursor,
+            login_provider,
             check_update,
             install_update
         ])

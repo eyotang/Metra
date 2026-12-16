@@ -612,11 +612,20 @@ impl CursorProvider {
     }
 
     fn parse_cursor_status(output: &[u8]) -> Result<Option<String>, String> {
+        if Self::looks_logged_out(output) {
+            return Err("Cursor CLI 尚未登录".into());
+        }
         if let Ok(json) = serde_json::from_slice::<Value>(output) {
-            if json_bool_field(
+            let authenticated = json_bool_field(
                 &json,
                 &["authenticated", "isAuthenticated", "loggedIn", "isLoggedIn"],
-            ) == Some(false)
+            );
+            let status = json_string_field(&json, &["status"])
+                .map(|value| value.trim().to_ascii_lowercase().replace(['_', '-'], " "));
+            if authenticated == Some(false)
+                || status
+                    .as_deref()
+                    .is_some_and(|value| Self::looks_logged_out(value.as_bytes()))
             {
                 return Err("Cursor CLI 尚未登录".into());
             }
@@ -630,39 +639,66 @@ impl CursorProvider {
                     "tier",
                 ],
             )
-            .map(|value| value.to_ascii_lowercase());
-            return Ok(plan);
+            .map(|value| value.trim().to_ascii_lowercase());
+            if authenticated == Some(true)
+                || matches!(
+                    status.as_deref(),
+                    Some("authenticated" | "logged in" | "signed in")
+                )
+                || plan.as_deref().is_some_and(is_cursor_plan)
+            {
+                return Ok(plan);
+            }
+            return Err("Cursor CLI 未返回状态".into());
         }
 
         let text = String::from_utf8_lossy(output);
-        let normalized = text.trim().to_ascii_lowercase();
-        if normalized.is_empty() {
-            return Err("Cursor CLI 未返回状态".into());
-        }
-        if Self::looks_logged_out(output) {
-            return Err("Cursor CLI 尚未登录".into());
+        let mut normalized = text.trim().to_ascii_lowercase();
+        // Cursor may color the status check mark and account text independently.
+        while let Some(start) = normalized.find("\x1b[")
+            && let Some(end) = normalized[start..].find('m')
+        {
+            normalized.replace_range(start..=start + end, "");
         }
         let plan = normalized.lines().find_map(|line| {
-            if !line.contains("plan") && !line.contains("subscription") && !line.contains("tier") {
+            let (label, value) = line.split_once(':')?;
+            if !matches!(
+                label.split_whitespace().last()?,
+                "plan" | "subscription" | "tier"
+            ) {
                 return None;
             }
-            line.split(|character: char| !character.is_ascii_alphanumeric())
-                .find(|word| {
-                    matches!(
-                        *word,
-                        "free"
-                            | "hobby"
-                            | "plus"
-                            | "pro"
-                            | "ultra"
-                            | "team"
-                            | "business"
-                            | "enterprise"
-                    )
-                })
+            value
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .find(|word| is_cursor_plan(word))
                 .map(str::to_owned)
         });
-        Ok(plan)
+        let signed_in = normalized.lines().any(|line| {
+            let line = line.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+            let status = line
+                .strip_prefix("authentication:")
+                .or_else(|| line.strip_prefix("status:"))
+                .or_else(|| line.strip_prefix("you are "))
+                .unwrap_or(line)
+                .trim();
+            [
+                "logged in",
+                "signed in",
+                "authenticated",
+                "login successful",
+            ]
+            .iter()
+            .any(|prefix| {
+                status
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            })
+        });
+        if signed_in || plan.is_some() {
+            Ok(plan)
+        } else {
+            Err("Cursor CLI 未返回状态".into())
+        }
     }
 
     fn looks_logged_out(output: &[u8]) -> bool {
@@ -670,7 +706,20 @@ impl CursorProvider {
         [
             "not authenticated",
             "not logged in",
+            "not currently logged in",
+            "not signed in",
+            "authenticated: false",
+            "authenticated: no",
+            "logged in: false",
+            "logged in: no",
             "logged out",
+            "signed out",
+            "please log in",
+            "please sign in",
+            "sign in required",
+            "sign-in required",
+            "login required",
+            "authentication required",
             "unauthenticated",
             "\"authenticated\":false",
             "\"authenticated\": false",
@@ -678,6 +727,8 @@ impl CursorProvider {
             "\"isAuthenticated\": false",
             "\"loggedIn\":false",
             "\"loggedIn\": false",
+            "\"isLoggedIn\":false",
+            "\"isLoggedIn\": false",
         ]
         .iter()
         .any(|marker| normalized.contains(&marker.to_ascii_lowercase()))
@@ -798,7 +849,19 @@ impl CursorProvider {
     }
 }
 
+fn is_cursor_plan(value: &str) -> bool {
+    matches!(
+        value,
+        "free" | "hobby" | "plus" | "pro" | "ultra" | "team" | "business" | "enterprise"
+    )
+}
+
 impl UsageProvider for CursorProvider {
+    fn login_executable(&self) -> Option<ResolvedExecutable> {
+        self.executable()
+            .filter(|exe| is_cursor_login_executable(exe.path()))
+    }
+
     fn detect(&self) -> Detection {
         match self.executable() {
             Some(executable) => Detection {
@@ -884,10 +947,6 @@ pub(crate) fn cursor_agent_executable() -> Option<ResolvedExecutable> {
         &["cursor-agent", "agent"],
         &cursor_known_paths(),
     )
-}
-
-pub(crate) fn cursor_login_executable() -> Option<ResolvedExecutable> {
-    cursor_agent_executable().filter(|executable| is_cursor_login_executable(executable.path()))
 }
 
 fn is_cursor_login_executable(path: &Path) -> bool {
@@ -1605,6 +1664,11 @@ mod cli_boundary_tests {
         let (_, plan) = provider.cli_account().unwrap();
         assert_eq!(plan.as_deref(), Some("enterprise"));
     }
+}
+
+#[cfg(test)]
+mod status_parser_tests {
+    use super::CursorProvider;
 
     #[test]
     fn status_parser_supports_nested_legacy_json_fields() {
@@ -1618,10 +1682,72 @@ mod cli_boundary_tests {
         for output in [
             br#"{"isAuthenticated":false}"#.as_slice(),
             br#"{"account":{"loggedIn":false}}"#.as_slice(),
+            br#"{"status":"not_logged_in","plan":"Pro"}"#.as_slice(),
+            br#"{"message":"Please log in","plan":"Free"}"#.as_slice(),
+            br#"{"isLoggedIn":false,"subscriptionTier":"Team"}"#.as_slice(),
         ] {
             assert_eq!(
                 CursorProvider::parse_cursor_status(output).unwrap_err(),
                 "Cursor CLI 尚未登录"
+            );
+        }
+    }
+
+    #[test]
+    fn status_parser_accepts_sign_in_with_or_without_a_plan() {
+        for output in [
+            "✓ Login successful!\nLogged in as test@example.com",
+            "\x1b[32m✓\x1b[0m Logged in as test@example.com",
+            "Logged in (unable to fetch user details)",
+            "✓ Signed in as test@example.com",
+            "Authentication: logged in",
+            "Status: Authenticated",
+            r#"{"status":"authenticated"}"#,
+            r#"{"isLoggedIn":true}"#,
+        ] {
+            assert_eq!(
+                CursorProvider::parse_cursor_status(output.as_bytes()),
+                Ok(None)
+            );
+        }
+        for output in ["Subscription: Pro", r#"{"subscriptionTier":"Pro"}"#] {
+            assert_eq!(
+                CursorProvider::parse_cursor_status(output.as_bytes()),
+                Ok(Some("pro".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn login_prompts_override_stale_plan_text() {
+        for output in [
+            "Please log in\nPlan: Pro",
+            "Not signed in",
+            "Please sign in",
+            "Sign in required",
+            "Authenticated: false",
+        ] {
+            assert_eq!(
+                CursorProvider::parse_cursor_status(output.as_bytes()).unwrap_err(),
+                "Cursor CLI 尚未登录"
+            );
+        }
+    }
+
+    #[test]
+    fn unrecognized_output_does_not_establish_a_login() {
+        for output in [
+            "",
+            "{}",
+            "null",
+            r#"{"status":"ok"}"#,
+            r#"{"plan":"unknown"}"#,
+            "Usage: agent status\nCheck whether you are logged in",
+            "agent 1.2.3",
+        ] {
+            assert_eq!(
+                CursorProvider::parse_cursor_status(output.as_bytes()).unwrap_err(),
+                "Cursor CLI 未返回状态"
             );
         }
     }

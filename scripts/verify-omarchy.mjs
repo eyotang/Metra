@@ -34,16 +34,27 @@ try {
 console.log("Omarchy source and release manifest versions: PASS");
 
 const model = runInNewContext(readFileSync(new URL("../integrations/omarchy/metra.usage/Model.js", import.meta.url), "utf8")
-  + ";({providers, remaining, summary, headline, reset, costs, tokens})");
+  + ";({providers, name, remaining, summary, headline, reset, costs, tokens})");
 const snapshot = {
-  cursor: { provider: "cursor", quotas: [] },
-  codex: { provider: "codex", quotas: [{ remainingPercent: 70 }, { remainingPercent: 20 }] },
-  claude: { provider: "claude", quotas: [{ remainingPercent: 0 }] },
+  cursor: { provider: "cursor", status: "available", quotas: [] },
+  codex: { provider: "codex", status: "available", stale: true, quotas: [{ remainingPercent: 70 }, { remainingPercent: 20 }] },
+  claude: { provider: "claude", status: "available", quotas: [{ remainingPercent: 0 }] },
+  agy: { provider: "agy", status: "available", quotas: [{ remainingPercent: 65 }] },
+  refreshing: true,
 };
-const payload = { snapshot, settings: { bubbleProviderOrder: ["codex", "cursor", "claude"], bubbleVisibleProviders: ["cursor", "codex", "claude"] } };
+const payload = { snapshot, settings: { bubbleProviderOrder: ["codex", "cursor", "claude"] } };
 assert.equal(model.summary(payload), "X 20%  ·  C —  ·  A 0%", "minimum window, no-quota and exhausted must be distinct");
 assert.equal(model.remaining({ quotas: [{ remainingPercent: null }, { remainingPercent: NaN }] }), null);
-assert.equal(model.summary({ ...payload, settings: { bubbleProviderOrder: ["claude", "codex"], bubbleVisibleProviders: ["codex"] } }), "X 20%");
+assert.equal(model.summary({ snapshot, settings: { bubbleProviderOrder: ["agy", "codex"] } }), "G 65%  ·  X 20%");
+assert.equal(model.name("agy"), "Antigravity");
+assert.equal(model.summary({ snapshot, settings: { bubbleProviderOrder: [] } }), "Metra · …");
+assert.equal(model.summary({ snapshot }), "C —  ·  X 20%  ·  A 0%  ·  G 65%");
+assert.equal(model.summary({ snapshot: {
+  cursor: { ...snapshot.cursor, status: "desktop_installed" },
+  claude: { ...snapshot.claude, status: "not_logged_in" },
+  agy: { ...snapshot.agy, status: "not_installed" },
+  codex: snapshot.codex,
+} }), "X 20%", "only signed-in providers appear, including their cached readings");
 assert.equal(model.reset("2026-01-01T00:00:00Z", Date.parse("2026-01-02T00:00:00Z")), "已到重置时间，等待刷新");
 assert.equal(model.reset(null, Date.now()), "");
 assert.equal(model.tokens(null), "—");
@@ -60,7 +71,14 @@ if (process.platform === "linux" && process.argv[2]) {
   const home = mkdtempSync(join(tmpdir(), "metra-headless-test-"));
   async function collect(mode, stream) {
     const child = spawn(process.argv[2], [mode], {
-      env: { HOME: home, XDG_CONFIG_HOME: home, PATH: home },
+      // Override known install locations too, even on hosts with global CLIs.
+      env: {
+        HOME: home, XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, PATH: home, SHELL: "/bin/false",
+        METRA_CURSOR_PATH: join(home, "cursor-agent"),
+        METRA_CODEX_PATH: join(home, "codex"),
+        METRA_CLAUDE_PATH: join(home, "claude"),
+        METRA_AGY_PATH: join(home, "agy"),
+      },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
@@ -92,10 +110,12 @@ if (process.platform === "linux" && process.argv[2]) {
     const once = await collect("--usage-json", false);
     assert.equal(once.length, 1);
     assert.equal(once[0].snapshot.refreshing, false);
-    assert.ok(once[0].settings);
+    assert.deepEqual(once[0].settings.bubbleProviderOrder, [], "an empty profile must not preselect tools");
+    assert.equal(once[0].settings.bubbleSnapEnabled, true);
     const stream = await collect("--watch-json", true);
     assert.equal(stream[0].snapshot.refreshing, true);
     assert.equal(stream[1].snapshot.refreshing, false);
+    assert.deepEqual(stream[1].settings.bubbleProviderOrder, []);
     assert.equal(stream[2].snapshot.refreshing, false, "throttled refresh must acknowledge the current payload");
     assert.equal(stream[1].snapshot.codex.quotas.length, 0, "missing account cannot fabricate allowance");
     console.log("Headless JSON, no display, watch lifecycle and stdin EOF: PASS");

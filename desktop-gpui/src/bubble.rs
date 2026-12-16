@@ -373,12 +373,21 @@ impl Render for Bubble {
                 .unwrap_or(255),
             std::sync::atomic::Ordering::SeqCst,
         );
+        if self.entries.is_empty() {
+            rows = rows
+                .items_center()
+                .text_color(rgb(0xa0adc2))
+                .text_size(px(14.))
+                .child("—");
+        }
+        let compact = self.entries.len() > 3;
         for entry in &self.entries {
             let accent =
                 u32::from_str_radix(entry.color.trim_start_matches('#'), 16).unwrap_or(0x9c83ff);
             let value_color = quota_color(entry.value, self.percent_mode, accent);
             // Keep all four glyphs of 100% visible beside a full-width badge.
             let value_size = match (self.peek, entry.value) {
+                _ if compact => 8.5,
                 (true, Some(100)) => 8.5,
                 (false, Some(100)) if cfg!(windows) => 9.,
                 _ => 10.,
@@ -387,7 +396,7 @@ impl Render for Bubble {
                 div()
                     .h_flex()
                     .items_center()
-                    .h(px(12.))
+                    .h(px(if compact { 10. } else { 12. }))
                     .w_full()
                     .gap(px(2.))
                     .when(self.peek, |row| row.justify_center())

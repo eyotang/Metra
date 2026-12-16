@@ -12,38 +12,34 @@ fn missing_settings_file_uses_safe_defaults() {
     assert_eq!(settings.display_mode, DisplayMode::Bubble);
     assert!(!settings.autostart);
     assert!(!settings.cursor_compat_enabled);
-    assert!(!settings.bubble_snap_enabled);
+    assert!(settings.bubble_snap_enabled);
     assert_eq!(settings.bubble_percent_mode, BubblePercentMode::Remaining);
-    assert_eq!(
-        settings.bubble_provider_order,
-        vec![Provider::Cursor, Provider::Codex, Provider::Claude]
-    );
+    assert!(settings.bubble_provider_order.is_empty());
+    assert_eq!(settings.agy_bubble_label, "G");
+    assert_eq!(settings.agy_bubble_color, "#7698ee");
     assert_eq!(settings.cursor_bubble_label, "C");
     assert_eq!(settings.codex_bubble_label, "X");
     assert_eq!(settings.claude_bubble_label, "A");
     assert_eq!(settings.cursor_bubble_color, "#9c83ff");
     assert_eq!(settings.codex_bubble_color, "#4bd8c0");
     assert_eq!(settings.claude_bubble_color, "#e99068");
-    assert_eq!(
-        settings.bubble_visible_providers,
-        vec![Provider::Cursor, Provider::Codex, Provider::Claude]
-    );
+    assert!(settings.bubble_visible_providers.is_empty());
 }
 
 #[test]
-fn bubble_snap_is_opt_in_and_persisted() {
+fn bubble_snap_defaults_on_and_preserves_an_explicit_opt_out() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("settings.db");
     let store = SettingsStore::new(path.clone());
-    assert!(!store.load().bubble_snap_enabled);
+    assert!(store.load().bubble_snap_enabled);
 
     let settings = AppSettings {
-        bubble_snap_enabled: true,
+        bubble_snap_enabled: false,
         ..AppSettings::default()
     };
     store.save(&settings).unwrap();
     drop(store);
-    assert!(SettingsStore::new(path).load().bubble_snap_enabled);
+    assert!(!SettingsStore::new(path).load().bubble_snap_enabled);
 }
 
 #[test]
@@ -76,10 +72,7 @@ fn bubble_percent_mode_is_persisted_and_old_settings_default_to_remaining() {
         store.load().bubble_percent_mode,
         BubblePercentMode::Remaining
     );
-    assert_eq!(
-        store.load().bubble_visible_providers,
-        vec![Provider::Cursor, Provider::Codex, Provider::Claude]
-    );
+    assert!(store.load().bubble_visible_providers.is_empty());
     assert!(
         store.path().exists(),
         "legacy JSON should be migrated to SQLite"
@@ -101,7 +94,7 @@ fn bubble_labels_and_order_are_normalized_and_persisted_in_sqlite() {
     let loaded = store.load();
     assert_eq!(
         loaded.bubble_provider_order,
-        vec![Provider::Codex, Provider::Cursor, Provider::Claude]
+        vec![Provider::Codex, Provider::Cursor]
     );
     assert_eq!(loaded.cursor_bubble_label, "Cur");
     assert_eq!(loaded.codex_bubble_label, "X");
@@ -112,41 +105,21 @@ fn bubble_labels_and_order_are_normalized_and_persisted_in_sqlite() {
 }
 
 #[test]
-fn visible_provider_selection_is_deduplicated_and_persisted() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = SettingsStore::new(temp.path().join("settings.db"));
-    let settings = AppSettings {
-        bubble_visible_providers: vec![Provider::Claude, Provider::Cursor, Provider::Claude],
-        ..AppSettings::default()
-    };
-
-    store.save(&settings).unwrap();
-
-    assert_eq!(
-        store.load().bubble_visible_providers,
-        vec![Provider::Claude, Provider::Cursor]
-    );
+fn discovery_deduplicates_imports_and_preserves_the_first_order() {
+    use Provider::*;
+    let mut settings = AppSettings {
+        bubble_provider_order: vec![Claude, Codex, Claude],
+        ..Default::default()
+    }
+    .normalized();
+    assert_eq!(settings.bubble_provider_order, [Claude, Codex]);
+    assert!(!settings.import_providers(&[Codex, Claude]));
+    assert!(settings.import_providers(&[Agy, Codex, Cursor, Agy]));
+    assert_eq!(settings.bubble_provider_order, [Claude, Codex, Agy, Cursor]);
 }
 
 #[test]
-fn empty_visible_provider_selection_falls_back_to_all_providers() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = SettingsStore::new(temp.path().join("settings.db"));
-    let settings = AppSettings {
-        bubble_visible_providers: Vec::new(),
-        ..AppSettings::default()
-    };
-
-    store.save(&settings).unwrap();
-
-    assert_eq!(
-        store.load().bubble_visible_providers,
-        vec![Provider::Cursor, Provider::Codex, Provider::Claude]
-    );
-}
-
-#[test]
-fn old_two_provider_sqlite_settings_preserve_order_and_append_claude() {
+fn old_two_provider_sqlite_settings_preserve_order_without_adding_undetected_tools() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("settings.db");
     let connection = rusqlite::Connection::open(&path).unwrap();
@@ -169,7 +142,7 @@ fn old_two_provider_sqlite_settings_preserve_order_and_append_claude() {
     let settings = SettingsStore::new(path).load();
     assert_eq!(
         settings.bubble_provider_order,
-        vec![Provider::Codex, Provider::Cursor, Provider::Claude]
+        vec![Provider::Codex, Provider::Cursor]
     );
     assert_eq!(settings.cursor_bubble_label, "Q");
     assert_eq!(settings.codex_bubble_label, "Z");
@@ -177,11 +150,8 @@ fn old_two_provider_sqlite_settings_preserve_order_and_append_claude() {
     assert_eq!(settings.cursor_bubble_color, "#9c83ff");
     assert_eq!(settings.codex_bubble_color, "#4bd8c0");
     assert_eq!(settings.claude_bubble_color, "#e99068");
-    assert!(!settings.bubble_snap_enabled);
-    assert_eq!(
-        settings.bubble_visible_providers,
-        vec![Provider::Cursor, Provider::Codex, Provider::Claude]
-    );
+    assert!(settings.bubble_snap_enabled);
+    assert!(settings.bubble_visible_providers.is_empty());
 }
 
 #[test]
